@@ -414,6 +414,38 @@ site_domains() {
   printf '%s\n' "$SITE_DOMAINS_CACHE"
 }
 
+# sysuser NAME|UID – "name<TAB>home" of a system user (getent passwd), nothing if unknown
+sysuser() { getent passwd "$1" 2>/dev/null | awk -F: 'NR == 1 { print $1 "\t" $6 }'; }
+# vhost_site HOME – the Plesk subscription a system user's home belongs to: its main domain
+# (/var/www/vhosts/<domain>), with "+N more" when more domains, subdomains or aliases with hosting
+# live in the same web space; nothing for users outside the vhosts (root, psaadm, mysql, popuser, …)
+vhost_site() {
+  local root d n
+  [[ -n $VHOST_LOGS ]] || return 0
+  root=$(dirname "$VHOST_LOGS")
+  [[ $1 == "$root"/* ]] || return 0
+  d=${1#"$root"/}; d=${d%%/*}
+  case $d in ""|system|default|fs|fs-passwd|chroot|.skel) return 0 ;; esac
+  n=$(docroots | awk -F'\t' -v p="$root/$d/" -v d="$d" 'index($2, p) == 1 && $1 != d' | wc -l)
+  if (( n > 0 )); then echo "$d +$n more"; else echo "$d"; fi
+}
+# pid_owner PID [NAME] – the owner of a running process, for top's lines (top cuts user names
+# after 8 characters, "sweet-e+"): sets PO_NAME to the full user name (NAME if the process is gone)
+# and PO_SITE to its subscription (vhost_site); cached per UID
+PROC_DIR=/proc
+declare -gA PO_CACHE=()
+pid_owner() {
+  local uid u h
+  PO_NAME=${2:-?}; PO_SITE=""
+  uid=$(stat -c %u "$PROC_DIR/$1" 2>/dev/null) || return 0
+  if [[ -z ${PO_CACHE[$uid]+x} ]]; then
+    IFS=$'\t' read -r u h <<<"$(sysuser "$uid")"
+    PO_CACHE[$uid]="${u:-$PO_NAME}"$'\t'"$(vhost_site "$h")"
+  fi
+  IFS=$'\t' read -r PO_NAME PO_SITE <<<"${PO_CACHE[$uid]}"
+  return 0
+}
+
 # rotated_file FILE INODE – the rotated copy of FILE that still has INODE (renaming keeps the inode):
 # FILE.1 (Debian logrotate), FILE.processed (Plesk's mail log, any distribution), FILE-20261106 (dateext, RHEL)
 rotated_file() {
@@ -1162,7 +1194,7 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
 
   out ""; out "Mails sent by scripts (system user = subscription):"
   while IFS=$'\t' read -r _ n uid; do
-    user=$(getent passwd "$uid" | cut -d: -f1); home=$(getent passwd "$uid" | cut -d: -f6)
+    IFS=$'\t' read -r user home <<<"$(sysuser "$uid")"
     printf '  %6d  uid %s  %s  %s\n' "$n" "$uid" "${user:-?}" "${home:-}" >>"$BODY"
     (( n > WARN_MAILS_PER_SCRIPT )) && alert "Mail: scripts of ${user:-uid $uid} ($home) sent $n mails"
   done < <(grep '^PICK' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr | head -10)
@@ -1320,7 +1352,7 @@ check_webmail() {   # Roundcube: mails sent per mailbox with real client IP, fai
 }
 
 check_system() {   # load, CPU per system user, top processes, RAM, filesystems
-  local CORES L1 L5 L15 LIMIT pct user MEM MT MA MP SWAP mnt p ip
+  local CORES L1 L5 L15 LIMIT pct user pid cmd who MEM MT MA MP SWAP mnt p ip
   section "LOAD, CPU, RAM, FILESYSTEMS"
   CORES=$(nproc)
   read -r L1 L5 L15 _ </proc/loadavg
@@ -1333,14 +1365,19 @@ check_system() {   # load, CPU per system user, top processes, RAM, filesystems
   top -b -n 2 -d 3 -w 512 2>/dev/null | awk '/^top -/{n++} n==2' >"$TMP"
   out "$(grep -E '^%?Cpu' "$TMP" | head -1)"
   out ""; out "CPU per system user (snapshot):"
-  awk 'p && $9 ~ /^[0-9.]+$/ {u[$2]+=$9} /PID +USER/{p=1} END{for(k in u) if (u[k]>=1) printf "%.1f\t%s\n", u[k], k}' "$TMP" |
+  # per user: the CPU of its processes and one PID, to get the full name and the web space (pid_owner)
+  awk 'p && $9 ~ /^[0-9.]+$/ {u[$2]+=$9; if (!($2 in pd)) pd[$2]=$1} /PID +USER/{p=1} END{for(k in u) if (u[k]>=1) printf "%.1f\t%s\t%s\n", u[k], k, pd[k]}' "$TMP" |
     sort -nr | head -8 >"$TMP.u"
-  while IFS=$'\t' read -r pct user; do
-    printf '  %6s %%  %s\n' "$pct" "$user" >>"$BODY"
-    num_gt "$pct" "$WARN_CPU_USER_PCT" && alert "CPU: user $user is using $pct % CPU"
+  while IFS=$'\t' read -r pct user pid; do
+    pid_owner "$pid" "$user"; who="$PO_NAME${PO_SITE:+ ($PO_SITE)}"
+    printf '  %6s %%  %s\n' "$pct" "$who" >>"$BODY"
+    num_gt "$pct" "$WARN_CPU_USER_PCT" && alert "CPU: user $who is using $pct % CPU"
   done <"$TMP.u"
   out ""; out "Top processes:"
-  awk '/PID +USER/{p=1; next} p {printf "  %5s %%  %-12s %s\n", $9, $2, $12}' "$TMP" | head -8 >>"$BODY"
+  while IFS=$'\t' read -r pct user cmd pid; do
+    pid_owner "$pid" "$user"
+    printf '  %5s %%  %-12s %s%s\n' "$pct" "$PO_NAME" "$cmd" "${PO_SITE:+  ($PO_SITE)}" >>"$BODY"
+  done < <(awk '/PID +USER/{p=1; next} p {printf "%s\t%s\t%s\t%s\n", $9, $2, $12, $1}' "$TMP" | head -8)
 
   MEM=$(free -m | awk '/^Mem:/{printf "%d %d %d", $2, $7, ($7*100)/$2}')
   read -r MT MA MP <<<"$MEM"
@@ -2477,7 +2514,6 @@ plesk_pending() {
 # gets none of them –, and the dynamic modules it loads with their packages: a module from elsewhere
 # is not covered by anyone's updates. An update installed while the old program keeps running (the
 # file was replaced, the process not restarted) is a warning: the fix is on disk, not in memory.
-PROC_DIR=/proc
 NGINX_MODULE_CONFS="/etc/nginx/nginx.conf /etc/nginx/modules-enabled/*.conf /etc/nginx/conf.d/*.conf /usr/share/nginx/modules/*.conf"
 pkg_of() {   # pkg_of FILE – "NAME VERSION" of the package that installed FILE, nothing if none
   local f=$1 n
@@ -4281,7 +4317,7 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
       if ($0 ~ /^Top processes/) { sub_ = ""; next }
       if ($0 ~ /^RAM: / && match($0, /\([0-9]+ %\)/)) { p = substr($0, RSTART + 1, RLENGTH - 4) + 0; if (rmt == "" || p < rm) { rm = p; rmt = tm }; next }
       if ($0 ~ /^Filesystems/) { sub_ = "fs"; next }
-      if (sub_ == "cpu" && $0 ~ /^ +[0-9.]+ %/) { if ($1 + 0 > cu[$3] + 0) { cu[$3] = $1 + 0; cut[$3] = tm }; next }
+      if (sub_ == "cpu" && $0 ~ /^ +[0-9.]+ %/) { k = $0; sub(/^ +[0-9.]+ % +/, "", k); if ($1 + 0 > cu[k] + 0) { cu[k] = $1 + 0; cut[k] = tm }; next }
       if (sub_ == "fs" && $0 ~ /^ +[0-9]+% /) { p = $1; sub(/%/, "", p); if (!($2 in dk) || p + 0 > dk[$2] + 0) dk[$2] = p + 0; next }
       next
     }

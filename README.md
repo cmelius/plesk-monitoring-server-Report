@@ -129,7 +129,7 @@ Just as useful: the reports confirmed what is *fine*. Reverse DNS, HELO name and
 | **Access & persistence** | what an attacker leaves behind: **SSH keys** in every account's `authorized_keys` (the files sshd reads, also outside the home folder), accounts with a login shell or UID 0, members of `sudo`/`wheel`/`admin`, sudoers files, `/etc/ld.so.preload`, **cron jobs** (customer crontabs, root, `/etc/cron.*`) and autostart files (`rc.local`, systemd units in `/etc`), **processes** running from `/tmp`, `/dev/shm` or a web folder, from a deleted file or from memory only, or posing as a kernel thread, **listening TCP ports**, the server's **IP addresses** | a key, account, sudo right or port is new or changed (many accounts getting the same shell in one run: one alert), the server has a new public IP address (e.g. IPv6 switched on by the hosting provider), a cron job or autostart file contains a download piped into a shell, base64 decoding, a reverse shell or a program in `/tmp`, root or the system gets a new cron entry, or a suspicious process runs. Compared with the previous run, read only |
 | **Geolocation** (optional) | country and network operator of every IP with a successful login (mailboxes, SSH, Plesk panel, WordPress) and of the top failed-login IPs, datacenter networks marked, from a **local** database, so no IP leaves the server; mail logins from datacenters inside the allowed countries are listed for information | a mailbox sends mail, is read via IMAP/POP3, or someone logs in, from a country outside `ALLOWED_COUNTRIES` |
 | **Certificates** | failed automatic renewals in Plesk's own log (`panel.log`): domain and the reason Let's Encrypt gives (DNS pointing elsewhere, domain gone, challenge URL blocked) – weeks before the certificate expires | a renewal failed |
-| **System** | load, CPU per system user (= subscription), RAM, disks (space and inodes), failed systemd units, OOM killer, **crashing programs** (segfaults & co. in the kernel log, workers of nginx, Apache and PHP-FPM that died by a fatal signal – probing for an exploit of a memory bug makes them crash); once a day whether the deprecated `/etc/rc.local` is still in use and whether **kernel modules of rarely used network protocols** (SCTP, DCCP, TIPC, RDS) are loaded or loadable | thresholds are exceeded, a systemd unit has failed (unless in `IGNORE_FAILED_UNITS`; a failed `rc-local.service` is only a line – the daily check judges `rc.local`), a program crashed (unless in `IGNORE_CRASHES`), `/etc/rc.local` runs commands at boot (warning, `WARN_RC_LOCAL`), one of those kernel modules is loaded (a loadable one gets a recommendation with the command to block it) |
+| **System** | load, CPU per system user with its Plesk subscription (main domain of the web space, "+N more" for further domains in it), RAM, disks (space and inodes), failed systemd units, OOM killer, **crashing programs** (segfaults & co. in the kernel log, workers of nginx, Apache and PHP-FPM that died by a fatal signal – probing for an exploit of a memory bug makes them crash); once a day whether the deprecated `/etc/rc.local` is still in use and whether **kernel modules of rarely used network protocols** (SCTP, DCCP, TIPC, RDS) are loaded or loadable | thresholds are exceeded, a systemd unit has failed (unless in `IGNORE_FAILED_UNITS`; a failed `rc-local.service` is only a line – the daily check judges `rc.local`), a program crashed (unless in `IGNORE_CRASHES`), `/etc/rc.local` runs commands at boot (warning, `WARN_RC_LOCAL`), one of those kernel modules is loaded (a loadable one gets a recommendation with the command to block it) |
 | **Backups** | time, age and status of the latest **Plesk backup** (errors from its `backup.log`), Acronis agent (if installed) | the latest backup is older than `WARN_BACKUP_HOURS` or finished with errors, or the Acronis agent is not running |
 | **Web** | requests, 5xx errors, WordPress login POSTs and busiest IP per domain, login-attack details (distinct IPs, wp-login vs. xmlrpc, successful logins, whether xmlrpc.php is blocked), PHP fatal errors with the first message (errors caused by scanners calling WordPress files directly are counted separately), **attack patterns** per domain (SQL injection, path traversal, code execution, XSS) and how many were answered with 200, **probes for sensitive files** (`.env`, `.git`, dumps, backups, config copies), **traffic peaks** (busiest minute) and URLs requested by unusually many IPs, **ModSecurity** hits and top rules | a domain throws many 5xx/fatal errors, a sensitive file was served with 200 *and* exists on disk, a traffic peak exceeds `WARN_REQ_PER_MIN`, or one URL is hit by a botnet-sized number of IPs |
 
@@ -413,14 +413,14 @@ Load: 0.42 / 0.37 / 0.30 (1/5/15 min) on 8 cores | up 12 days, 4 hours, 10 minut
 %Cpu(s):  3.1 us,  1.0 sy,  0.0 ni, 95.6 id,  0.2 wa,  0.0 hi,  0.1 si,  0.0 st
 
 CPU per system user (snapshot):
-    12.9 %  shopexample
+    12.9 %  shopexample (shop.example.com)
      4.2 %  mysql
      2.1 %  root
 
 Top processes:
-    8.6 %  shopexample  php-fpm
+    8.6 %  shopexample  php-fpm  (shop.example.com)
     4.2 %  mysql        mariadbd
-    4.3 %  shopexample  php-fpm
+    4.3 %  shopexample  php-fpm  (shop.example.com)
     1.3 %  root         fail2ban-server
 
 RAM: 11240 of 16000 MB available (70 %) | swap used: 0/2047 MB

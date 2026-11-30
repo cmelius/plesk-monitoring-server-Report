@@ -5,6 +5,7 @@ All notable changes to `plesk-server-report.sh`. The format follows [Keep a Chan
 ## [1.22.1] – not yet released (on `main`)
 
 ### Changed
+- **CPU per system user and top processes name the subscription.** top cuts user names after 8 characters (`sweet-e+`), and a Plesk system user's name often doesn't match its domain. Both lists – and the CPU alert – now show the full user name and the main domain of its web space, with "+N more" when more domains, subdomains or aliases live in it: `CPU: user sweet-energy_x1 (example.com +1 more) is using 83.1 % CPU`. The same lookup as for *Mails sent by scripts* (the user's home under `/var/www/vhosts/<domain>`); users outside the vhosts (root, psaadm, mysql, www-data, popuser …) stay as before.
 - **Plesk installer open to everyone: the recommendation says how to restrict or block it** – in the Plesk Firewall's rule *Plesk installer*: your own addresses under *Sources* (only they get in), or *Action* "Deny".
 
 ## [1.22.0] – 2026-11-26

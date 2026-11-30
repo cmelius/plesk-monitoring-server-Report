@@ -64,3 +64,10 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   [[ $output == *"  example, forwarded (2026-11-13 "*"): Nov 19 15:28:39 gmail.com: "*"unusual rate"* ]]
   [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1"* ]]
 }
+
+@test "CPU per user with its web space (1.22.1): the whole name is the key" {
+  sed -i 's/^     3\.3 %  root$/    50.5 %  sweet-energy_x1 (example.com +1 more)\n     3.3 %  root/' "$OUT_DIR/report-20261113-0405.txt"
+  write_summary "$BATS_TEST_TMPDIR/summary2.txt" || true
+  run grep -F "50.5 %  sweet-energy_x1 (example.com +1 more) (2026-11-13 04:05 UTC)" "$BATS_TEST_TMPDIR/summary2.txt"
+  [ "$status" -eq 0 ]
+}
