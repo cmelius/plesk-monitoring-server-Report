@@ -53,7 +53,7 @@ psetup() {
   }
   PERSISTENCE_IGNORE=""
 }
-key()    { printf '%s\t%s\t%s\n' "$@" >>"$P/keys"; }
+key()    { if (( $# > 3 )); then printf '%s\t%s\t%s\t%s\n' "$@"; else printf '%s\t%s\t%s\n' "$@"; fi >>"$P/keys"; }
 acc()    { printf '%s\t%s\t%s\n' "$@" >>"$P/access"; }
 cronl()  { printf 'line\t%s\t%s\n' "$1" "$2" >>"$P/cron"; }
 cronf()  { printf 'file\t%s\t%s\n' "$1" "$2" >>"$P/cron"; }
@@ -264,4 +264,18 @@ base() {
   check_persistence
   run alerts
   [ "$(grep -c 'Access: new account with a login shell' <<<"$output")" -eq 2 ]
+}
+
+@test "a new SSH key names the keys file it is in; the baseline keeps account, key and comment" {
+  psetup; base
+  check_persistence; newrun
+  key web7 "ED25519 SHA256:dddd" "holger@example.com" /var/www/vhosts/example.com/.ssh/authorized_keys
+  check_persistence
+  run report
+  [[ $output == *"  + SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:dddd (holger@example.com)"* ]]
+  run alerts
+  [[ $output == *"Access: new SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:dddd (holger@example.com) – added by you?"* ]]
+  [[ $output != *"SHA256:aaaa"* ]]          # the keys of the first run: no 4th field there, unchanged
+  run cat "$STATE_DIR/baseline/keys"
+  [[ $output != *authorized_keys* ]]
 }

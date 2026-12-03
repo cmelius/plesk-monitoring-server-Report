@@ -2006,7 +2006,7 @@ ssh_keyfiles() {
     echo "$f"
   done
 }
-persist_keys() {   # every authorized SSH key: account TAB fingerprint TAB comment
+persist_keys() {   # every authorized SSH key: account TAB fingerprint TAB comment TAB keys file
   local user home id shell f per=0 all=""
   local -A seen=()
   # where the keys are: the same for every account unless a Match block changes it for some
@@ -2022,13 +2022,13 @@ persist_keys() {   # every authorized SSH key: account TAB fingerprint TAB comme
       seen[$f]=1
       if command -v ssh-keygen >/dev/null; then   # "256 SHA256:… comment (ED25519)"; skips options and bad lines
         T "$CMD_TIMEOUT" ssh-keygen -lf "$f" 2>/dev/null |
-          awk -v u="$user" '{ c = ""; for (i = 3; i < NF; i++) c = c (c == "" ? "" : " ") $i
-                              t = $NF; gsub(/[()]/, "", t); print u "\t" t " " $2 "\t" c }'
+          awk -v u="$user" -v f="$f" '{ c = ""; for (i = 3; i < NF; i++) c = c (c == "" ? "" : " ") $i
+                              t = $NF; gsub(/[()]/, "", t); print u "\t" t " " $2 "\t" c "\t" f }'
       else                                         # no ssh-keygen: key type and the end of the key
-        awk -v u="$user" '!/^[[:space:]]*(#|$)/ {
+        awk -v u="$user" -v f="$f" '!/^[[:space:]]*(#|$)/ {
           for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) {
             c = ""; for (j = i + 2; j <= NF; j++) c = c (c == "" ? "" : " ") $j
-            print u "\t" $i " …" substr($(i+1), length($(i+1)) - 15) "\t" c; break } }' "$f"
+            print u "\t" $i " …" substr($(i+1), length($(i+1)) - 15) "\t" c "\t" f; break } }' "$f"
       fi
     done
   done < <(getent passwd 2>/dev/null)
@@ -2106,7 +2106,7 @@ persist_procs() {
 }
 
 check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious processes, listening ports
-  local first w k v c n u what nto pid uid why exe user cmd ports key hit
+  local first w k v c n u what nto pid uid why exe user cmd ports key hit kf
   local -A gone=() before=() said=()
   section "ACCESS & PERSISTENCE (SSH keys, accounts, sudo, cron, autostart, processes, ports, addresses)"
   nto=$(timeouts_seen)
@@ -2116,7 +2116,8 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
     out "SSH keys and accounts: not checked (getent passwd root gives no answer)"
   else
   # --- SSH keys
-  persist_keys >"$TMP.k"
+  # the baseline keeps account, key and comment (as before 1.22.1); the file only goes into the messages
+  persist_keys >"$TMP.kf"; cut -f1-3 "$TMP.kf" >"$TMP.k"
   if [[ $(timeouts_seen) != "$nto" ]]; then out "SSH keys: incomplete (time limit) – compared again in the next run"
   else
     first=0; baseline_diff keys "$TMP.k" || first=1
@@ -2129,7 +2130,8 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
         persist_finding '~' "SSH key for $u: $k – comment changed: ${gone[$key]:-no comment} → ${c:-no comment}"
         unset 'gone[$key]'
       else
-        persist_finding + "SSH key for $u: $k${c:+ ($c)}" "Access: new SSH key for $u: $k${c:+ ($c)} – added by you?"
+        kf=$(awk -F'\t' -v u="$u" -v k="$k" '$1 == u && $2 == k { print $4; exit }' "$TMP.kf")
+        persist_finding + "SSH key for $u${kf:+ in $kf}: $k${c:+ ($c)}" "Access: new SSH key for $u${kf:+ in $kf}: $k${c:+ ($c)} – added by you?"
       fi
     done <"$TMP.k.add"
     for key in "${!gone[@]}"; do persist_finding - "SSH key removed for ${key%%$'\t'*}: ${key#*$'\t'}${gone[$key]:+ (${gone[$key]})}"; done
