@@ -269,12 +269,12 @@ base() {
 @test "a new SSH key names the keys file it is in; the baseline keeps account, key and comment" {
   psetup; base
   check_persistence; newrun
-  key web7 "ED25519 SHA256:dddd" "holger@example.com" /var/www/vhosts/example.com/.ssh/authorized_keys
+  key web7 "ED25519 SHA256:dddd" "admin@example.com" /var/www/vhosts/example.com/.ssh/authorized_keys
   check_persistence
   run report
-  [[ $output == *"  + SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:dddd (holger@example.com)"* ]]
+  [[ $output == *"  + SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:dddd (admin@example.com)"* ]]
   run alerts
-  [[ $output == *"Access: new SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:dddd (holger@example.com) – added by you?"* ]]
+  [[ $output == *"Access: new SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:dddd (admin@example.com) – added by you?"* ]]
   [[ $output != *"SHA256:aaaa"* ]]          # the keys of the first run: no 4th field there, unchanged
   run cat "$STATE_DIR/baseline/keys"
   [[ $output != *authorized_keys* ]]
