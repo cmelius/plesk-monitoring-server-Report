@@ -51,7 +51,7 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   [[ $output =~ /\ [0-9]+\ \(2\ mails\)\ / ]]
 }
 
-@test "rejections of forwarded mail: summed over the runs, with examples" {
+@test "rejections of forwarded mail (reports before 1.22.1): summed over the runs, with examples" {
   local a b
   a=$(ls "$OUT_DIR"/report-*.txt | tail -1); b=$(ls "$OUT_DIR"/report-*.txt | tail -2 | head -1)
   for f in "$a" "$b"; do
@@ -59,10 +59,25 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   done
   write_summary "$BATS_TEST_TMPDIR/summary3.txt" || true
   run cat "$BATS_TEST_TMPDIR/summary3.txt"
-  [[ $output == *"Rejections of forwarded mail: 4 (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)"* ]]
-  [[ $output == *"  mobil@example.com → user@gmail.com: 4 rejected (original sender: spam.example)"* ]]
+  [[ $output == *"Rejections of forwarded mail: 4 mails (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)"* ]]
+  [[ $output == *"  mobil@example.com → user@gmail.com: 4 mails rejected (original sender: spam.example)"* ]]
   [[ $output == *"  example, forwarded (2026-11-13 "*"): Nov 19 15:28:39 gmail.com: "*"unusual rate"* ]]
   [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1"* ]]
+}
+
+@test "rejections (1.22.1): a mail retried over several runs counts once, the attempts are summed" {
+  local a b
+  a=$(ls "$OUT_DIR"/report-*.txt | tail -1); b=$(ls "$OUT_DIR"/report-*.txt | tail -2 | head -1)
+  sed -i 's/^Rejections mentioning.*/Rejections mentioning blocklist\/reputation\/spam\/rate limit: 1 mail (6 attempts; queue IDs: AA01)/' "$a"
+  sed -i 's/^Rejections mentioning.*/Rejections mentioning blocklist\/reputation\/spam\/rate limit: 2 mails (10 attempts; queue IDs: AA01, BB02)/' "$b"
+  for f in "$a" "$b"; do
+    sed -i '/^Rejections mentioning/a Rejections of forwarded mail: 1 mail (8 attempts) (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server IP)\n  mobil@example.com → user@gmail.com: 1 mail rejected (8 attempts; queue IDs: FY01) (original sender: spam.example)' "$f"
+  done
+  write_summary "$BATS_TEST_TMPDIR/summary4.txt" || true
+  run cat "$BATS_TEST_TMPDIR/summary4.txt"
+  [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: "*" mails ("*" attempts)"* ]]
+  [[ $output == *"Rejections of forwarded mail: 1 mail (16 attempts) (forwarding here"* ]]
+  [[ $output == *"  mobil@example.com → user@gmail.com: 1 mail rejected (16 attempts) (original sender: spam.example)"* ]]
 }
 
 @test "CPU per user with its web space (1.22.1): the whole name is the key" {

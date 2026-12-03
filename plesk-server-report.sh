@@ -133,8 +133,8 @@ WARN_IPS_PER_MAILBOX=4        # distinct client IPs per authenticated mailbox
 WARN_FROM_MISMATCH=10         # mails of a mailbox with a foreign sender domain
 WARN_DEFERRED=100             # deferred deliveries
 WATCH_RECIPIENT_DOMAINS=""    # space-separated recipient domains whose deliveries matter most (e.g. "invoices.example.com"): every deferral or bounce raises an alert
-WARN_BLOCKLIST=1              # remote rejections mentioning a blocklist, reputation, spam or rate limiting
-WARN_FORWARD_REJECT=10        # rejections of forwarded mail (SRS sender) per run that raise an alert, 0 = never
+WARN_BLOCKLIST=1              # mails rejected by remote servers mentioning a blocklist, reputation, spam or rate limiting (mails, not retry attempts)
+WARN_FORWARD_REJECT=10        # forwarded mails (SRS sender) rejected per run that raise an alert (mails, not retry attempts), 0 = never
 WARN_QUEUE=200                # messages in the Postfix queue
 WARN_AUTH_FAIL=300            # failed mail logins (SMTP + IMAP/POP3)
 WARN_RC_LOCAL=1               # daily: warning when /etc/rc.local runs commands at boot (deprecated); 0 = only the line in the report
@@ -701,6 +701,23 @@ rej_hint() {
   if [[ ${2:-} == name ]]; then echo "$n"; else echo "$h"; fi
 }
 
+# mails_attempts MAILS ATTEMPTS [QUEUE-IDS] [WORD] – "1 mail rejected (16 attempts; queue IDs: 4Ab…)":
+# a mail a remote server rejects temporarily is retried for days, each attempt a log line. The queue
+# IDs (up to 20) let the summary count a mail retried over several runs once; "+N more" beyond that
+mails_attempts() {
+  local m=${1:-0} a=${2:-0} q=${3:-} w=${4:-} n ids more="" x
+  x="$m mail$( (( m == 1 )) || echo s)${w:+ $w}"
+  (( m == 0 )) && { echo 0; return 0; }
+  if [[ -n $q ]]; then
+    read -ra ids <<<"$q"; n=${#ids[@]}
+    (( n > 20 )) && more=" +$(( n - 20 )) more"
+    q=$(printf '%s\n' "${ids[@]:0:20}" | paste -sd' ' | sed 's/ /, /g')
+  fi
+  if (( a > m )) || [[ -n $q ]]; then
+    x+=" ($( (( a > m )) && printf '%d attempts' "$a")$( (( a > m )) && [[ -n $q ]] && printf '; ')${q:+queue IDs: $q$more})"
+  fi
+  echo "$x"
+}
 check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed logins, DNS blocklists
   local MAILLOG f last MAILSTATS SENT DEF BOU BL SF DF QUEUE REV BLRES bl r t SAIP n nip who line k c ip ex uid user home
   section "MAIL: delivery & spam filter"
@@ -827,10 +844,15 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
         # a forwarded mail (SRS sender): not sent by a customer – counted apart, with an alert only from
         # WARN_FORWARD_REJECT on (forwarded spam still counts against this server IP). Per recipient
         # (the forwarding target; orig_to, if logged, is the forwarding address) and original sender domain
-        if (qid($0) in srsq) { fwn++
+        # Every delivery attempt is a log line: Postfix retries a deferred mail for days, so attempts and
+        # mails (distinct queue IDs) are counted apart; the queue IDs go into the report, so the summary
+        # can count a mail retried over several runs once
+        q_ = qid($0)
+        if (q_ in srsq) { fwn++; if (!(q_ in fwseen)) { fwseen[q_] = 1; fwm++ }
           t=$0; sub(/.* to=</, "", t); sub(/>.*/, "", t); o="-"
           if ($0 ~ / orig_to=</) { o=$0; sub(/.* orig_to=</, "", o); sub(/>.*/, "", o) }
-          fwto[tolower(o) "\t" tolower(t) "\t" srsq[qid($0)]]++
+          k_ = tolower(o) "\t" tolower(t) "\t" srsq[q_]; fwto[k_]++
+          if (!((k_ SUBSEP q_) in fwkq)) { fwkq[k_ SUBSEP q_] = 1; fwtm[k_]++; fwtq[k_] = fwtq[k_] (fwtq[k_] == "" ? "" : " ") q_ }
           if (fwx < 2) { d=$0; e=substr($0, 1, 15); sub(/.* to=<[^@>]*@?/, "", d); sub(/>.*/, "", d); r=$0; sub(/.* status=(deferred|bounced) \(/, "", r)
             fex[++fwx]=e " " d ": " substr(r, 1, 220) }
           next }
@@ -839,6 +861,7 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
           e=substr($0, 1, 15); sub(/.* to=<[^@>]*@?/, "", d); sub(/>.*/, "", d); r=$0; sub(/.* status=(deferred|bounced) \(/, "", r)
           bex[++blx]=e " " d ": " substr(r, 1, 220) }
         bl++
+        if (q_ == "" || !(q_ in blseen)) { if (q_ != "") { blseen[q_] = 1; blq = blq (blq == "" ? "" : " ") q_ }; blm++ }
         # who rejected: the list or service named in the reply first (its link decides), then the
         # receiving provider – each gets a hint how to get the IP removed (rej_hint in bash)
         if      (l ~ /trendmicro|mail-abuse\.com/)                         rk = "trendmicro"
@@ -924,7 +947,8 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
       if (match($0, /user=[^,]+/)) { u_ = tolower(substr($0, RSTART+5, RLENGTH-5)); fu[u_]++; if (r != "") fp[u_ SUBSEP r]++ }
     }
     END {
-      printf "TOT\t%d\t%d\t%d\t%d\t%d\t%d\n", sent, def, bou, bl, sf, df
+      printf "TOT\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", sent, def, bou, bl, sf, df, blm
+      printf "BLQ\t%s\n", blq
       printf "IMAPCHK\t%d\t%d\n", imapl, imapok + df
       printf "SKIP\t%d\t%s\n", sk, skl
       rl_ = ""; for (r in sbr) rl_ = rl_ (rl_ == "" ? "" : ", ") r " ×" sbr[r]
@@ -948,26 +972,28 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
       for (u in nu)   printf "NOUSR\t%d\t%s\n", nu[u], u
       for (u in mm)   printf "MISM\t%d\t%s\t%s\n", mm[u], u, mml[u]
       for (i=1; i<=blx; i++) printf "BLEX\t%s\n", bex[i]
-      printf "FWREJ\t%d\n", fwn
-      for (k in fwto) printf "FWTO\t%d\t%s\n", fwto[k], k
+      printf "FWREJ\t%d\t%d\n", fwm, fwn
+      for (k in fwto) printf "FWTO\t%d\t%d\t%s\t%s\n", fwtm[k], fwto[k], fwtq[k], k
       for (i=1; i<=fwx; i++) printf "FWEX\t%s\n", fex[i]
       for (k in rkn) printf "REJBY\t%d\t%s\n", rkn[k], k
       if (ownn) printf "OWNF\t%d\t%s\n", ownn, ownx
       else if (bnc) printf "OWNF\t%d\t%s\n", bnc, "a mail to the sender address " self " arrived – probably a later bounce from the receiving server"
     }' "$TMP")
 
-  read -r _ SENT DEF BOU BL SF DF <<<"$(grep '^TOT' <<<"$MAILSTATS")"
+  local BLM BLQ
+  read -r _ SENT DEF BOU BL SF DF BLM <<<"$(grep '^TOT' <<<"$MAILSTATS")"
+  BLQ=$(grep '^BLQ' <<<"$MAILSTATS" | cut -f2)
   QUEUE=$(T "$CMD_TIMEOUT" postqueue -j 2>/dev/null | wc -l)
   out "Delivered: $SENT | deferred: $DEF | bounced: $BOU | queue: $QUEUE"
-  out "Rejections mentioning blocklist/reputation/spam/rate limit: $BL"
+  out "Rejections mentioning blocklist/reputation/spam/rate limit: $(mails_attempts "$BLM" "$BL" "$BLQ")"
   metric mail_delivered "$SENT"; metric mail_deferred "$DEF"; metric mail_bounced "$BOU"
-  metric mail_queue "$QUEUE"; metric mail_blocklist_rejections "$BL"
+  metric mail_queue "$QUEUE"; metric mail_blocklist_rejections "$BLM"; metric mail_blocklist_rejection_attempts "$BL"
   (( DEF > WARN_DEFERRED )) && alert "Mail: $DEF deferred deliveries"
   local rejby="" rk rn
   while IFS=$'\t' read -r _ rn rk; do
     [[ -n $rk ]] && rejby+="${rejby:+, }$(rej_hint "$rk" name)"
   done < <(grep '^REJBY' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr)
-  (( BL >= WARN_BLOCKLIST )) && alert "Mail: $BL rejections by remote servers mentioning a blocklist, reputation, spam or rate limit – check the server IP and the examples${rejby:+ (rejected by: $rejby – what to do: see the report)}"
+  (( BLM > 0 && BLM >= WARN_BLOCKLIST )) && alert "Mail: $(mails_attempts "$BLM" "$BL") rejected by remote servers mentioning a blocklist, reputation, spam or rate limit – check the server IP and the examples${rejby:+ (rejected by: $rejby – what to do: see the report)}"
   (( QUEUE > WARN_QUEUE )) && alert "Mail: $QUEUE messages in the queue"
   while IFS=$'\t' read -r _ n ex; do
     [[ -n $n ]] && alert "Mail: the report mail (REPORT_MAIL_TO) could not be delivered ($n×) – check the address: $ex"
@@ -981,27 +1007,27 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
   fi
   # rejections of forwarded mail: not sent by a customer, but forwarded spam still counts against
   # this server's IP – listed per forwarding (address → target, original sender domain)
-  local fwn fwl="" fc fo ft fd fby fwd_redirs=""
-  read -r _ fwn <<<"$(grep '^FWREJ' <<<"$MAILSTATS" | tr '\t' ' ')"
+  local fwn fwa fwl="" fc fa fq fo ft fd fby fwd_redirs=""
+  read -r _ fwn fwa <<<"$(grep '^FWREJ' <<<"$MAILSTATS" | tr '\t' ' ')"
   if (( ${fwn:-0} > 0 )); then
-    out "Rejections of forwarded mail: $fwn (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server's IP; check the spam action of the forwarding address, daily check forwarding)"
+    out "Rejections of forwarded mail: $(mails_attempts "$fwn" "$fwa") (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server's IP; check the spam action of the forwarding address, daily check forwarding)"
     # the forwarding address: from orig_to, else from Plesk's forwarding settings (target → address)
-    # (a tab-separated read collapses empty fields: "-" stands for "no orig_to")
-    if grep -q $'^FWTO\t[0-9]*\t-\t' <<<"$MAILSTATS" && command -v plesk >/dev/null; then
+    # (a tab-separated read collapses empty fields: "-" stands for "no orig_to"; the queue IDs are never empty)
+    if grep -q $'^FWTO\t[0-9]*\t[0-9]*\t[^\t]*\t-\t' <<<"$MAILSTATS" && command -v plesk >/dev/null; then
       fwd_redirs=$(T "$CMD_TIMEOUT" plesk db -Ne "SELECT LOWER(r.address), CONCAT(m.mail_name, '@', d.name) FROM mail m JOIN domains d ON d.id = m.dom_id JOIN mail_redir r ON r.mn_id = m.id WHERE m.mail_group = 'true'" 2>/dev/null)
     fi
-    while IFS=$'\t' read -r _ fc fo ft fd; do
+    while IFS=$'\t' read -r _ fc fa fq fo ft fd; do
       fby=$fo; [[ $fby == - ]] && fby=""
       [[ -z $fby && -n $fwd_redirs ]] && fby=$(awk -F'\t' -v t="$ft" '$1 == t {printf "%s%s", (n++ ? ", " : ""), $2}' <<<"$fwd_redirs")
-      out "  ${fby:-forwarding address unknown} → $ft: $fc rejected (original sender: ${fd:-?})"
+      out "  ${fby:-forwarding address unknown} → $ft: $(mails_attempts "$fc" "$fa" "$fq" rejected) (original sender: ${fd:-?})"
       fwl+="${fwl:+; }${fby:+$fby → }$ft ×$fc (original sender: ${fd:-?})"
-    done < <(grep '^FWTO' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr | head -5)
+    done < <(grep '^FWTO' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr -k3,3nr | head -10)
     grep '^FWEX' <<<"$MAILSTATS" | cut -f2- | sed 's/^/  example (forwarded): /' >>"$BODY"
     if (( WARN_FORWARD_REJECT > 0 && fwn >= WARN_FORWARD_REJECT )); then
-      alert "Mail: $fwn forwarded mails rejected by other providers ($fwl) – forwarded spam counts against this server's IP: set the spam filter of the forwarding address to delete spam or move it with a copy kept (plesk-server-report.sh --only forwarding)"
+      alert "Mail: $fwn forwarded mail$( (( fwn == 1 )) || echo s) rejected by other providers$( (( fwa > fwn )) && echo " in $fwa attempts") ($fwl) – forwarded spam counts against this server's IP: set the spam filter of the forwarding address to delete spam or move it with a copy kept (plesk-server-report.sh --only forwarding)"
     fi
   fi
-  metric mail_forwarded_rejections "${fwn:-0}"
+  metric mail_forwarded_rejections "${fwn:-0}"; metric mail_forwarded_rejection_attempts "${fwa:-0}"
   # outgoing deliveries per receiving mail server: shows trouble with a big provider whatever its
   # reply says. Grouped by the MX host, not the recipient's domain: a forged sender's domain shows
   # up under the name of its (often unreachable) mail server.
@@ -4237,6 +4263,18 @@ write_summary_json() {
 summary_records() {   # summary_records FILE… – one tab-separated record per finding
   awk '
     function t(s) { gsub(/\t/, " ", s); return s }
+    # "3 mails (16 attempts; queue IDs: A1, B2 +1 more)" → MA_M mails, MA_A attempts, MA_Q the queue IDs
+    # (space-separated), MA_O mails without a listed queue ID (beyond the 20, or reports before 1.22.1:
+    # their number counted attempts, so it can only be summed)
+    function ma(x,   q) {
+      MA_M = 0; MA_A = 0; MA_Q = ""; MA_O = 0
+      if (match(x, /[0-9]+/)) MA_M = substr(x, RSTART, RLENGTH) + 0
+      MA_A = (match(x, /[0-9]+ attempts/)) ? substr(x, RSTART, RLENGTH - 9) + 0 : MA_M
+      if (match(x, /queue IDs: [^)]*/)) { q = substr(x, RSTART + 11, RLENGTH - 11)
+        if (match(q, / \+[0-9]+ more$/)) { MA_O = substr(q, RSTART + 2, RLENGTH - 7) + 0; q = substr(q, 1, RSTART - 1) }
+        gsub(/, /, " ", q); MA_Q = q }
+      else MA_O = MA_M
+    }
     FNR == 1 {
       tm = "?"; if (match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]( [A-Z]+)?/)) tm = substr($0, RSTART, RLENGTH)
       sec = ""; sub_ = ""; cur = ""; grp = ""; head = 1; nrun++; next
@@ -4256,11 +4294,17 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
     # ---------------- MAIL
     sec ~ /^== MAIL( ==|:)/ {
       if ($0 ~ /^Delivered: /) { n = split($0, x, /[^0-9]+/); dl += x[2]; df += x[3]; bo += x[4]; if (x[5] + 0 > mq) { mq = x[5] + 0; mqt = tm }; next }
-      if ($0 ~ /^Rejections mentioning/) { r = $0; sub(/.*: /, "", r); rj += r; next }
+      if ($0 ~ /^Rejections mentioning/) { r = $0; sub(/^[^:]*: /, "", r); ma(r); rja += MA_A; rjo += MA_O
+        n = split(MA_Q, x, " "); for (i = 1; i <= n; i++) rjq[x[i]] = 1; next }
       if ($0 ~ /^  example: /) { if (nbx < 5) { l = $0; sub(/^  example: /, "", l); print "BLX\t" tm "\t" t(substr(l, 1, 260)); nbx++ }; next }
-      if ($0 ~ /^Rejections of forwarded mail: /) { r = $0; sub(/^Rejections of forwarded mail: /, "", r); sub(/ .*/, "", r); fwr += r; next }
-      if ($0 ~ /^  .* → .*: [0-9]+ rejected \(original sender: /) { k = $0; sub(/^  /, "", k); r = k; sub(/: [0-9]+ rejected .*/, "", k)
-        match(r, /: [0-9]+ rejected/); r = substr(r, RSTART + 2, RLENGTH - 11); ko = $0; sub(/.* rejected /, "", ko); k = k " " ko; fwb[k] += r; next }
+      if ($0 ~ /^Rejections of forwarded mail: /) { r = $0; sub(/^Rejections of forwarded mail: /, "", r); ma(r); fwr += MA_M; fwa += MA_A; next }
+      # "  address → target: 1 mail rejected (16 attempts; queue IDs: …) (original sender: d)" – before 1.22.1: "…: 16 rejected (original sender: d)"
+      if ($0 ~ /^  .* → .*: [0-9]+ (mails? )?rejected .*\(original sender: /) { k = $0; sub(/^  /, "", k); sub(/: [0-9]+ (mails? )?rejected .*/, "", k)
+        ko = $0; sub(/^.*\(original sender: /, "(original sender: ", ko)
+        r = $0; sub(/^.*→ [^:]*: /, "", r); sub(/ \(original sender: .*/, "", r); ma(r)
+        k = k " " ko; fwka[k] += MA_A; fwko[k] += MA_O; fwoo += MA_O
+        n = split(MA_Q, x, " "); for (i = 1; i <= n; i++) { if (!((k SUBSEP x[i]) in fwkq)) { fwkq[k SUBSEP x[i]] = 1; fwkm[k]++ }; fwall[x[i]] = 1 }
+        fwb[k] = 1; next }
       if ($0 ~ /^  example \(forwarded\): /) { if (nfx < 3) { l = $0; sub(/^  example \(forwarded\): /, "", l); print "FWX\t" tm "\t" t(substr(l, 1, 260)); nfx++ }; next }
       if ($0 ~ /^Outgoing deliveries per (provider|receiving mail server)/) { sub_ = "prov"; next }
       if (sub_ == "prov" && $0 ~ /^  [^ ].* [0-9]+ \/ [0-9]+( \([0-9]+ mails?\))? \/ [0-9]+$/) {
@@ -4399,9 +4443,14 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
       for (i = 1; i <= nao; i++) { a = ao[i]; print "ALERT\t" ac[a] "\t" af[a] "\t" al[a] "\t" (ath[a] == "" ? "OTHER" : ath[a]) "\t" t(a) }
       for (i = 1; i <= nno; i++) { a = no[i]; print "NOTE\t" nc[a] "\t" nf[a] "\t" nl[a] "\t" t(a) }
       for (i = 1; i <= nbk; i++) print "BKP\t" t(bk[i])
-      printf "MAILTOT\t%d\t%d\t%d\t%d\t%s\t%d\n", dl, df, bo, mq, mqt, rj
-      if (fwr) printf "FWTOT\t%d\n", fwr
-      for (k in fwb) printf "FWB\t%d\t%s\n", fwb[k], t(k)
+      # mails rejected: distinct queue IDs over all runs (a mail retried over several runs counts once),
+      # plus those without a listed queue ID
+      rjm = rjo; for (q in rjq) rjm++
+      printf "MAILTOT\t%d\t%d\t%d\t%d\t%s\t%d\t%d\n", dl, df, bo, mq, mqt, rjm, rja
+      fwm = fwoo; for (q in fwall) fwm++
+      if (fwm == 0) fwm = fwr
+      if (fwr) printf "FWTOT\t%d\t%d\n", fwm, fwa
+      for (k in fwb) printf "FWB\t%d\t%d\t%s\n", fwkm[k] + fwko[k], fwka[k], t(k)
       printf "SKIPTOT\t%d\t%s\n", skt, skl
       for (p in ps) printf "PROVTOT\t%d\t%d\t%d\t%d\t%s\n", ps[p] + pd[p] + pb[p], ps[p], pd[p], pb[p], p
       for (w in ws) printf "WATCHTOT\t%d\t%d\t%d\t%s\n", ws[w], wd[w], wb[w], w
@@ -4477,10 +4526,12 @@ write_summary() {   # write_summary OUTFILE – from the local reports of the la
     fi
     echo ""; theme_heading MAIL
     echo ""; echo "== MAIL: delivery & spam filter (totals) =="
-    rec MAILTOT | awk -F'\t' '{printf "Delivered: %d | deferred: %d | bounced: %d | highest queue: %d%s\nRejections mentioning blocklist/reputation/spam/rate limit: %d\n", $1, $2, $3, $4, ($5 != "" ? " (" $5 ")" : ""), $6}'
+    rec MAILTOT | awk -F'\t' '{m = $6 + 0; a = $7 + 0
+      printf "Delivered: %d | deferred: %d | bounced: %d | highest queue: %d%s\nRejections mentioning blocklist/reputation/spam/rate limit: %s\n", $1, $2, $3, $4, ($5 != "" ? " (" $5 ")" : ""), (m == 0 ? "0" : m " mail" (m == 1 ? "" : "s") (a > m ? " (" a " attempts)" : ""))}'
     rec BLX | awk -F'\t' '{printf "  example (%s): %s\n", $1, $2}'
-    rec FWTOT | awk -F'\t' '{printf "Rejections of forwarded mail: %d (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)\n", $1}'
-    rec FWB | sort -t$'\t' -k1,1nr | head -5 | awk -F'\t' '{k = $2; o = k; sub(/ \(original sender: .*/, "", k); sub(/.* \(original sender: /, "(original sender: ", o); printf "  %s: %d rejected %s\n", k, $1, o}'
+    rec FWTOT | awk -F'\t' '{m = $1 + 0; a = $2 + 0; printf "Rejections of forwarded mail: %s (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)\n", m " mail" (m == 1 ? "" : "s") (a > m ? " (" a " attempts)" : "")}'
+    rec FWB | sort -t$'\t' -k1,1nr -k2,2nr | head -5 | awk -F'\t' '{k = $3; o = k; m = $1 + 0; a = $2 + 0; sub(/ \(original sender: .*/, "", k); sub(/.* \(original sender: /, "(original sender: ", o)
+      printf "  %s: %d mail%s rejected%s %s\n", k, m, (m == 1 ? "" : "s"), (a > m ? " (" a " attempts)" : ""), o}'
     rec FWX | awk -F'\t' '{printf "  example, forwarded (%s): %s\n", $1, $2}'
     if [[ -n $(rec PROVTOT) ]]; then
       echo "Outgoing deliveries per receiving mail server (provider or MX host; total sent / deferred attempts (mails) / bounced):"

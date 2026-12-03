@@ -82,7 +82,7 @@ mail_on() { MAIL_LOG="$FIX/mail/$1"; check_mail || true; }
    >"$BATS_TEST_TMPDIR/grey.log"
   MAIL_LOG="$BATS_TEST_TMPDIR/grey.log"; check_mail || true
   run report
-  [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1"* ]]
+  [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1 mail (queue IDs: CD12345678)"* ]]
   [[ $output != *Greylisted* ]]
   [[ $output == *"zen.spamhaus.org"* ]]
 }
@@ -107,7 +107,7 @@ mail_on() { MAIL_LOG="$FIX/mail/$1"; check_mail || true; }
   # a rejection without a known name counts, but gets no hint line
   [ "$(grep -c '^    .*(1×): ' <<<"$output")" -eq 11 ]
   run alerts
-  [[ $output == *"Mail: 12 rejections by remote servers"*"(rejected by: "*"Trend Micro ERS"*"what to do: see the report)"* ]]
+  [[ $output == *"Mail: 12 mails rejected by remote servers"*"(rejected by: "*"Trend Micro ERS"*"what to do: see the report)"* ]]
 }
 
 @test "rejections without a known sender: the alert text stays as before" {
@@ -141,12 +141,12 @@ mail_on() { MAIL_LOG="$FIX/mail/$1"; check_mail || true; }
   WARN_BLOCKLIST=1
   MAIL_LOG="$BATS_TEST_TMPDIR/fw.log"; check_mail || true
   run report
-  [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1"* ]]
-  [[ $output == *"Rejections of forwarded mail: 1 (forwarding here, sender rewritten with SRS – not sent by a customer"* ]]
+  [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1 mail (queue IDs: CU00000001)"* ]]
+  [[ $output == *"Rejections of forwarded mail: 1 mail (forwarding here, sender rewritten with SRS – not sent by a customer"* ]]
   [[ $output == *"  example (forwarded): Nov 19 15:28:39 gmail.com: host alt1.gmail-smtp-in"*"unusual rate"* ]]
   [[ $output != *"Gmail (1×)"* ]]
   run alerts
-  [[ $output == *"Mail: 1 rejections by remote servers"*"Spamhaus"* ]]
+  [[ $output == *"Mail: 1 mail rejected by remote servers"*"Spamhaus"* ]]
   [[ $output != *Gmail* ]]
 }
 
@@ -159,9 +159,9 @@ mail_on() { MAIL_LOG="$FIX/mail/$1"; check_mail || true; }
   MAIL_LOG="$BATS_TEST_TMPDIR/fw2.log"; check_mail || true
   run report
   [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 0"* ]]
-  [[ $output == *"Rejections of forwarded mail: 1"* ]]
+  [[ $output == *"Rejections of forwarded mail: 1 mail"* ]]
   run alerts
-  [[ $output != *"rejections by remote servers"* ]]
+  [[ $output != *"rejected by remote servers"* ]]
 }
 
 # forwarded mails rejected by Gmail: n mails, sender SRS0 with original domain d40.example
@@ -179,8 +179,8 @@ fwd_rejects() {
   WARN_FORWARD_REJECT=10
   MAIL_LOG="$BATS_TEST_TMPDIR/fw3.log"; check_mail || true
   run report
-  [[ $output == *"Rejections of forwarded mail: 3 (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server's IP"* ]]
-  [[ $output == *"  mobil@d41.example → user@gmail.com: 3 rejected (original sender: d40.example)"* ]]
+  [[ $output == *"Rejections of forwarded mail: 3 mails (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server's IP"* ]]
+  [[ $output == *"  mobil@d41.example → user@gmail.com: 3 mails rejected (queue IDs: FX00000001, FX00000002, FX00000003) (original sender: d40.example)"* ]]
   run alerts
   [[ $output != *"forwarded mails rejected"* ]]
 }
@@ -191,10 +191,10 @@ fwd_rejects() {
   WARN_FORWARD_REJECT=4
   MAIL_LOG="$BATS_TEST_TMPDIR/fw4.log"; check_mail || true
   run report
-  [[ $output == *"  mobil@d41.example → user@gmail.com: 4 rejected (original sender: d40.example)"* ]]
+  [[ $output == *"  mobil@d41.example → user@gmail.com: 4 mails rejected (queue IDs: "*") (original sender: d40.example)"* ]]
   run alerts
   [[ $output == *"Mail: 4 forwarded mails rejected by other providers (mobil@d41.example → user@gmail.com ×4 (original sender: d40.example)) – forwarded spam counts against this server's IP"*"--only forwarding"* ]]
-  [[ $output != *"rejections by remote servers"* ]]
+  [[ $output != *"rejected by remote servers"* ]]
 }
 
 @test "forwarded rejections: WARN_FORWARD_REJECT=0 never alerts; unknown forwarding address said so" {
@@ -203,9 +203,33 @@ fwd_rejects() {
   WARN_FORWARD_REJECT=0
   MAIL_LOG="$BATS_TEST_TMPDIR/fw12.log"; check_mail || true
   run report
-  [[ $output == *"  forwarding address unknown → user@gmail.com: 12 rejected (original sender: d40.example)"* ]]
+  [[ $output == *"  forwarding address unknown → user@gmail.com: 12 mails rejected (queue IDs: "*") (original sender: d40.example)"* ]]
   run alerts
   [[ $output != *"forwarded mails rejected"* ]]
+}
+
+@test "forwarded rejections: one mail retried 16 times is 1 mail in 16 attempts, no alert" {
+  local i
+  for ((i = 1; i <= 16; i++)); do
+    printf 'Nov 19 %02d:00:00 host postfix/qmgr[1]: FY00000001: from=<SRS0=ab12=JI=d40.example=x@d41.example>, size=9000, nrcpt=1 (queue active)\n' "$i"
+    printf 'Nov 19 %02d:00:09 host postfix/smtp[1]: FY00000001: to=<user@gmail.com>, orig_to=<mobil@d41.example>, relay=alt1.gmail-smtp-in.l.google.com[192.0.2.27]:25, delay=9, delays=0/0/0.5/0.1, dsn=4.7.28, status=deferred (host alt1.gmail-smtp-in.l.google.com[192.0.2.27] said: 421-4.7.28 Gmail has detected an unusual rate of mail. (in reply to end of DATA command))\n' "$i"
+  done >"$BATS_TEST_TMPDIR/fw16.log"
+  WARN_FORWARD_REJECT=10
+  MAIL_LOG="$BATS_TEST_TMPDIR/fw16.log"; check_mail || true
+  run report
+  [[ $output == *"Rejections of forwarded mail: 1 mail (16 attempts) (forwarding here"* ]]
+  [[ $output == *"  mobil@d41.example → user@gmail.com: 1 mail rejected (16 attempts; queue IDs: FY00000001) (original sender: d40.example)"* ]]
+  run alerts
+  [[ $output != *"forwarded mail"* ]]
+}
+
+@test "mails_attempts: wording, attempts only when more, queue IDs capped at 20" {
+  [ "$(mails_attempts 0 0)" = 0 ]
+  [ "$(mails_attempts 1 1)" = "1 mail" ]
+  [ "$(mails_attempts 2 5 "" rejected)" = "2 mails rejected (5 attempts)" ]
+  [ "$(mails_attempts 1 3 "Q1")" = "1 mail (3 attempts; queue IDs: Q1)" ]
+  run mails_attempts 22 22 "$(printf 'Q%d ' {1..22})"
+  [[ $output == *"queue IDs: Q1, Q2, "*", Q20 +2 more)" ]]
 }
 
 # --- MAIL_TRUSTED_LOGINS: a known mailbox/IP pair outside ALLOWED_COUNTRIES raises no country alert
