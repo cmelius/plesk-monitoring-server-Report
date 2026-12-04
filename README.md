@@ -351,11 +351,14 @@ requests | 5xx | login POSTs | domain | busiest IP
       310    51      0  blog.example  192.0.2.80 (40)
       188     0    122  agency.example  203.0.113.150 (160)
        95     0      0  lawfirm.example  198.51.100.12 (23)
+       84     0     71  travel.example  198.51.100.61 (3)
 
 WordPress login attacks (domains with at least 20 login POSTs):
   agency.example: 122 POSTs from 54 IPs (busiest 203.0.113.150 (20))
-    wp-login.php: 80, successful (302): 1 | xmlrpc.php: 42, blocked (4xx): 0 – xmlrpc.php is NOT blocked
+    wp-login.php: 80, blocked (401/403): 0, successful (302): 1 | xmlrpc.php: 42, blocked (4xx): 0 – xmlrpc.php is NOT blocked
     successful wp-login from: 198.51.100.200 (DE, Example Telekom AG), 0 failures before
+  travel.example: 71 POSTs from 71 IPs (busiest 192.0.2.140 (1))
+    wp-login.php: 71, blocked (401/403): 71, successful (302): 0 | xmlrpc.php: 0, blocked (4xx): 0 – all refused by the web server, none reached WordPress
 
 PHP fatal errors (count, domain, first message):
      48  blog.example – Uncaught Error: Call to undefined function create_function() in /var/www/vhosts/blog.example/httpdocs/wp-content/plugins/old-slider/slider.php:12
@@ -1010,7 +1013,7 @@ All thresholds apply **per run**. With the hourly cron job that means per hour; 
 | `WARN_DISK_PCT` | 85 | alert when a filesystem has used more than this percentage of its space or of its inodes |
 | `WARN_CPU_USER_PCT` | 80 | CPU of one system user in the snapshot |
 | `WARN_5XX_PER_DOMAIN` / `WARN_PHP_FATAL` | 100 / 20 | web errors per domain |
-| `WARN_LOGIN_POSTS` | 300 | POSTs to `wp-login.php`/`xmlrpc.php` per domain |
+| `WARN_LOGIN_POSTS` | 300 | POSTs to `wp-login.php`/`xmlrpc.php` per domain that reach WordPress (those the web server refuses – 401/403, e.g. a password protection with `.htaccess` – don't count) |
 | `WEB_IGNORE_DOMAINS` | empty | space-separated domains without web alerts (still listed in the report) |
 | `IGNORE_FAILED_UNITS` | empty | space-separated systemd units that raise no alert when they have failed, e.g. `"backup-old.service"`; patterns like `backup-*` work, `.service` may be left out. They are still listed in the report (*Failed units without an alert*). Fix a failed unit if you can – only ignore one you know is harmless |
 | `IGNORE_CRASHES` | empty | space-separated programs whose crashes raise no alert: `nginx`, `plesk-panel`, `apache`, `php-fpm`, or the name the kernel log gives (e.g. `"php-fpm"` for a PHP extension known to crash). Still listed (*Crashes without an alert*) |

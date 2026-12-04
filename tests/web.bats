@@ -31,3 +31,18 @@ setup() { load_script; VHOST_LOGS="$FIX/web"; check_web || true; }
   run report
   [[ $output == *"16     16  d16.example – 210492  ×8; 210730 COMODO WAF: URL file extension is restricted by policy"* ]]
 }
+
+@test "wp-login POSTs refused by the web server (401/403) are counted apart and raise no alert" {
+  local d="$BATS_TEST_TMPDIR/vh/protected.example/logs" i
+  mkdir -p "$d"
+  for ((i = 1; i <= 30; i++)); do
+    printf '198.51.100.%d - - [03/Dec/2026:09:00:%02d +0000] "POST /wp-login.php HTTP/1.1" 401 381 "-" "Mozilla/5.0"\n' "$i" "$i"
+  done >"$d/access_ssl_log"
+  : >"$BODY"; ALERTS=(); WARN_LOGIN_POSTS=10; WARN_LOGIN_DETAIL=20
+  VHOST_LOGS="$BATS_TEST_TMPDIR/vh"; check_web || true
+  run report
+  [[ $output == *"protected.example: 30 POSTs from 30 IPs"* ]]
+  [[ $output == *"wp-login.php: 30, blocked (401/403): 30, successful (302): 0 | xmlrpc.php: 0, blocked (4xx): 0 – all refused by the web server, none reached WordPress"* ]]
+  run alerts
+  [[ $output != *"login attempts"* ]]
+}

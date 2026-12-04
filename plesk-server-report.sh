@@ -1573,8 +1573,10 @@ check_web() {   # requests, 5xx, WordPress logins, PHP errors, attack patterns, 
       $9 ~ /^5[0-9][0-9]$/ { e5++ }
       # WordPress logins: a successful wp-login.php POST answers 302 (redirect to
       # wp-admin), a failed one 200. Requests with ?action= (lost password, ...) are ignored.
+      # 401/403: refused by the web server before WordPress runs (password protection with .htaccess,
+      # an IP block) – the bots send their POSTs anyway; they never reach WordPress
       $6 == "\"POST" && $7 ~ /wp-login\.php/ {
-        lp++; wl++; lip[$1]++
+        lp++; wl++; lip[$1]++; if ($9 == 401 || $9 == 403) wb++
         if ($7 !~ /action=/) { if ($9 == 302) ws[$1]++; else if ($9 == 200) wf[$1]++ }
       }
       $6 == "\"POST" && $7 ~ /xmlrpc\.php/ { lp++; xr++; lip[$1]++; if ($9 ~ /^40[0-9]$/) xb++ }
@@ -1604,8 +1606,8 @@ check_web() {   # requests, 5xx, WordPress logins, PHP errors, attack patterns, 
                      for (i in ws) { nsucc+=ws[i]; succ=succ " " i "=" (wf[i]+0)
                                      if (wf[i] >= bf) brute=brute " " i }
                      if (succ == "") succ="-"; if (brute == "") brute="-"
-                     printf "%d\t%d\t%d\t%s\t%s (%d)\t%d\t%d\t%d\t%d\t%d\t%s (%d)\t%s\t%s\n",
-                            n, e5+0, lp+0, d, top, m, wl+0, nsucc, xr+0, xb+0, nl, lt, lm, succ, brute } }' \
+                     printf "%d\t%d\t%d\t%s\t%s (%d)\t%d\t%d\t%d\t%d\t%d\t%s (%d)\t%s\t%s\t%d\n",
+                            n, e5+0, lp+0, d, top, m, wl+0, nsucc, xr+0, xb+0, nl, lt, lm, succ, brute, wb+0 } }' \
       bf="$WARN_LOGIN_BRUTE_FAILS" as="$ATTACK_STATS" attf="$TMP.att" >>"$TMP"
     new_lines "$dir/error_log" | awk -v d="$dom" -v msf="$TMP.modsec" -v scf="$TMP.scan" '
       # A scanner that requests a theme, plugin or wp-admin file directly runs it without WordPress:
@@ -1632,14 +1634,15 @@ check_web() {   # requests, 5xx, WordPress logins, PHP errors, attack patterns, 
     metric web_requests "$wreq"; metric web_5xx "$t5"; metric web_login_posts "$tl"
   fi
   sort -t$'\t' -k1,1nr "$TMP" | head -10 | awk -F'\t' '{printf "  %7d %5d %6d  %s  %s\n", $1, $2, $3, $4, $5}' >>"$BODY"
-  while IFS=$'\t' read -r n e5 lp dom _; do
+  # login attempts that reached WordPress: without those the web server refused (401/403, 4xx for xmlrpc.php)
+  while IFS=$'\t' read -r n e5 lp dom _ _ _ _ xb _ _ _ _ wb; do
     ignored_domain "$dom" && continue
     (( e5 > WARN_5XX_PER_DOMAIN )) && alert "Web: $dom returned $e5 server errors (5xx)"
-    (( lp > WARN_LOGIN_POSTS )) && alert "Web: $dom received $lp login attempts (wp-login/xmlrpc)"
+    (( lp - ${wb:-0} - ${xb:-0} > WARN_LOGIN_POSTS )) && alert "Web: $dom received $(( lp - ${wb:-0} - ${xb:-0} )) login attempts (wp-login/xmlrpc)"
   done <"$TMP"
 
   out ""; out "WordPress login attacks (domains with at least $WARN_LOGIN_DETAIL login POSTs):"
-  while IFS=$'\t' read -r n e5 lp dom top wl ws xr xb nl lt succ brute; do
+  while IFS=$'\t' read -r n e5 lp dom top wl ws xr xb nl lt succ brute wb; do
     sline=""
     if [[ $succ != - ]]; then
       for tok in $succ; do
@@ -1655,8 +1658,9 @@ check_web() {   # requests, 5xx, WordPress logins, PHP errors, attack patterns, 
     fi
     (( lp >= WARN_LOGIN_DETAIL )) || continue
     xnote=""; (( xr > 0 && xb == 0 )) && xnote=" – xmlrpc.php is NOT blocked"
-    printf '  %s: %d POSTs from %d IPs (busiest %s)\n    wp-login.php: %d, successful (302): %d | xmlrpc.php: %d, blocked (4xx): %d%s\n' \
-      "$dom" "$lp" "$nl" "$lt" "$wl" "$ws" "$xr" "$xb" "$xnote" >>"$BODY"
+    (( lp > 0 && ${wb:-0} + xb == lp )) && xnote+=" – all refused by the web server, none reached WordPress"
+    printf '  %s: %d POSTs from %d IPs (busiest %s)\n    wp-login.php: %d, blocked (401/403): %d, successful (302): %d | xmlrpc.php: %d, blocked (4xx): %d%s\n' \
+      "$dom" "$lp" "$nl" "$lt" "$wl" "${wb:-0}" "$ws" "$xr" "$xb" "$xnote" >>"$BODY"
     [[ $succ != - ]] && printf '    successful wp-login from: %s\n' "$sline" >>"$BODY"
   done < <(sort -t$'\t' -k3,3nr "$TMP")
   out ""; out "PHP fatal errors (count, domain, first message):"
