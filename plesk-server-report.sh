@@ -84,7 +84,7 @@
 # License: MIT. No warranty – read the code before running it as root.
 # =============================================================================
 
-VERSION=1.22.1
+VERSION=1.23.0
 
 set -uo pipefail
 export LC_ALL=C
@@ -2121,7 +2121,7 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
     out "SSH keys and accounts: not checked (getent passwd root gives no answer)"
   else
   # --- SSH keys
-  # the baseline keeps account, key and comment (as before 1.22.1); the file only goes into the messages
+  # the baseline keeps account, key and comment (as before 1.23.0); the file only goes into the messages
   persist_keys >"$TMP.kf"; cut -f1-3 "$TMP.kf" >"$TMP.k"
   if [[ $(timeouts_seen) != "$nto" ]]; then out "SSH keys: incomplete (time limit) – compared again in the next run"
   else
@@ -4323,7 +4323,7 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
   awk '
     function t(s) { gsub(/\t/, " ", s); return s }
     # "3 mails (16 attempts; queue IDs: A1, B2 +1 more)" → MA_M mails, MA_A attempts, MA_Q the queue IDs
-    # (space-separated), MA_O mails without a listed queue ID (beyond the 20, or reports before 1.22.1:
+    # (space-separated), MA_O mails without a listed queue ID (beyond the 20, or reports before 1.23.0:
     # their number counted attempts, so it can only be summed)
     function ma(x,   q) {
       MA_M = 0; MA_A = 0; MA_Q = ""; MA_O = 0
@@ -4357,7 +4357,7 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
         n = split(MA_Q, x, " "); for (i = 1; i <= n; i++) rjq[x[i]] = 1; next }
       if ($0 ~ /^  example: /) { if (nbx < 5) { l = $0; sub(/^  example: /, "", l); print "BLX\t" tm "\t" t(substr(l, 1, 260)); nbx++ }; next }
       if ($0 ~ /^Rejections of forwarded mail: /) { r = $0; sub(/^Rejections of forwarded mail: /, "", r); ma(r); fwr += MA_M; fwa += MA_A; next }
-      # "  address → target: 1 mail rejected (16 attempts; queue IDs: …) (original sender: d)" – before 1.22.1: "…: 16 rejected (original sender: d)"
+      # "  address → target: 1 mail rejected (16 attempts; queue IDs: …) (original sender: d)" – before 1.23.0: "…: 16 rejected (original sender: d)"
       if ($0 ~ /^  .* → .*: [0-9]+ (mails? )?rejected .*\(original sender: /) { k = $0; sub(/^  /, "", k); sub(/: [0-9]+ (mails? )?rejected .*/, "", k)
         ko = $0; sub(/^.*\(original sender: /, "(original sender: ", ko)
         r = $0; sub(/^.*→ [^:]*: /, "", r); sub(/ \(original sender: .*/, "", r); ma(r)

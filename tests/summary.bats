@@ -51,7 +51,7 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   [[ $output =~ /\ [0-9]+\ \(2\ mails\)\ / ]]
 }
 
-@test "rejections of forwarded mail (reports before 1.22.1): summed over the runs, with examples" {
+@test "rejections of forwarded mail (reports before 1.23.0): summed over the runs, with examples" {
   local a b
   a=$(ls "$OUT_DIR"/report-*.txt | tail -1); b=$(ls "$OUT_DIR"/report-*.txt | tail -2 | head -1)
   for f in "$a" "$b"; do
@@ -65,7 +65,7 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1"* ]]
 }
 
-@test "rejections (1.22.1): a mail retried over several runs counts once, the attempts are summed" {
+@test "rejections (1.23.0): a mail retried over several runs counts once, the attempts are summed" {
   local a b
   a=$(ls "$OUT_DIR"/report-*.txt | tail -1); b=$(ls "$OUT_DIR"/report-*.txt | tail -2 | head -1)
   sed -i 's/^Rejections mentioning.*/Rejections mentioning blocklist\/reputation\/spam\/rate limit: 1 mail (6 attempts; queue IDs: AA01)/' "$a"
@@ -80,7 +80,7 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   [[ $output == *"  mobil@example.com → user@gmail.com: 1 mail rejected (16 attempts) (original sender: spam.example)"* ]]
 }
 
-@test "CPU per user with its web space (1.22.1): the whole name is the key" {
+@test "CPU per user with its web space (1.23.0): the whole name is the key" {
   sed -i 's/^     3\.3 %  root$/    50.5 %  sweet-energy_x1 (example.com +1 more)\n     3.3 %  root/' "$OUT_DIR/report-20261113-0405.txt"
   write_summary "$BATS_TEST_TMPDIR/summary2.txt" || true
   run grep -F "50.5 %  sweet-energy_x1 (example.com +1 more) (2026-11-13 04:05 UTC)" "$BATS_TEST_TMPDIR/summary2.txt"
