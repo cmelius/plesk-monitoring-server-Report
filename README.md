@@ -1295,6 +1295,35 @@ The script leaves nothing else behind: no service, no package, no change to syst
 - **HSTS and http→https check** looks only at domains whose certificate is valid for them and whose A record points to this server – aliases, redirects and mail-only domains can't use HSTS, and for a domain hosted elsewhere this server's headers don't matter. One HEAD request per domain to this server (and one redirect to the same domain with or without `www.` is followed). The header counts no matter who sets it: Plesk, `.htaccess` or a WordPress plugin. Missing HSTS or redirect is a recommendation, not an alert. `max-age` and `preload` are not judged: Plesk's default of six months is fine, and `preload` is hard to undo, so it is the site owner's decision.
 - **Backup check** covers Plesk's own backup manager (status from `backup.log` in the PMM log directory, `BACKUP_LOG_DIR`). Provider-side snapshots are not visible to the script, except whether an Acronis agent is running.
 - **WordPress login success** is derived from the HTTP status: a successful `wp-login.php` POST returns `302`, a failed one `200`. Security plugins that change the login flow (custom login URLs, 2FA, CAPTCHAs) may change these codes. Logins via `xmlrpc.php` always return `200`, so their success cannot be told from the access log. Block `xmlrpc.php` if you don't need it (Plesk: *WordPress Toolkit → Security*).
+- **Tip: a password in front of `wp-login.php`** stops brute-force attacks before they reach WordPress. Bots send their POSTs blind; with HTTP Basic Auth in front of the login page the web server answers `401` and WordPress never runs – no PHP, no database, no guessed password. The password can be very simple: it only keeps bots out, the normal WordPress login with its own password comes after it. The report then shows such an attack as `blocked (401/403)` with *none reached WordPress*. On a Plesk server (as root; `example.com` and the system user `web1` are placeholders):
+
+  ```bash
+  # 1. the password file, outside the document root, readable by the web server (group psaserv)
+  htpasswd -c /var/www/vhosts/example.com/.htpasswd wp        # asks for the password
+  chown web1:psaserv /var/www/vhosts/example.com/.htpasswd
+  chmod 640 /var/www/vhosts/example.com/.htpasswd
+  ```
+
+  ```apache
+  # 2. in /var/www/vhosts/example.com/httpdocs/.htaccess (WordPress keeps its own block below or above it)
+  <Files wp-login.php>
+      AuthType Basic
+      AuthName "Login"
+      AuthUserFile /var/www/vhosts/example.com/.htpasswd
+      Require valid-user
+  </Files>
+  ```
+
+  ```bash
+  # 3. check: without the password the web server answers 401
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST https://example.com/wp-login.php
+  ```
+
+  Good to know:
+  - **`.htaccess` needs Apache.** Plesk's default – nginx in front, Apache behind for PHP – reads it. A domain set to *nginx only* (*Apache & nginx Settings*, proxy mode off) ignores `.htaccess`; the check in step 3 then answers `200`. There, protect the login in nginx's *Additional nginx directives* instead, or switch the proxy mode back on.
+  - **Only over HTTPS:** Basic Auth sends the password with every request; with HSTS and the redirect to https (see the HTTPS check) that's fine.
+  - **Who logs in through `wp-login.php`:** everyone who logs into the dashboard sees the password prompt once per browser session. Sites whose *customers* log in there (membership plugins, some shops) would show it to customers too – WooCommerce's own login on *My account* is not affected. `/wp-admin/admin-ajax.php` stays open; it must, the front end of many sites uses it.
+  - **`xmlrpc.php` is a second door** for the same attack and isn't covered by this – block it in the WP Toolkit if nothing needs it (Jetpack, the WordPress app).
 - **IMAP/POP3 logins** are checked by country as well: an attacker with a guessed password who only reads mail sends nothing, so the sending checks never see him. The report lists every login from outside `ALLOWED_COUNTRIES` (plus a count of all logins checked), but the **alert comes only once per mailbox and country**:
   - *How much was read:* each line says how much mail the sessions from that IP fetched – `no mail read`, or e.g. `48.3 MB of mail read` (Courier: headers and bodies, POP3 downloads; Dovecot: `hdr_bytes`/`body_bytes` of its default logout line). A login that read nothing is typically a phone keeping an idle connection open – for example over a VPN that switched itself on in a hotel Wi-Fi. A login that downloads the whole mailbox from a datacenter is what an attacker does. A session that is still open at the end of the run has no figure yet.
   - *Why only once:* a customer on holiday in Spain who reads mail every day would otherwise raise the same alert in every run for weeks, and real warnings would drown in it. What matters is the *first* login from a new country – on holiday you see it once and know why; after a stolen password you see it too, usually without anyone travelling.
