@@ -4,6 +4,9 @@ All notable changes to `plesk-server-report.sh`. The format follows [Keep a Chan
 
 ## [1.22.1] – not yet released (on `main`)
 
+### Added
+- **Daily check `xmlrpc` (WEB): is `xmlrpc.php` of the WordPress sites open or blocked?** It is a second way in for password guessing – one request can try many passwords (`system.multicall`) – and most sites don't need it; until now the report only showed it during an attack (`xmlrpc.php is NOT blocked`). One harmless request per WordPress site (`system.listMethods`, sent to this server whatever the DNS says): WordPress answering with its list of methods = open; 401/403/404/405 or a fault instead of the list (a plugin that turns XML-RPC off) = blocked. WordPress in the document root or one folder below it. `blocked: 17 | open: 2 – agency.example, blog.example` with a recommendation; no alert. `XMLRPC_CHECK=0` turns it off.
+
 ### Changed
 - **Login POSTs the web server refuses are shown as such.** A `wp-login.php` behind a password protection (`.htaccess`, `AuthType Basic`) or an IP block still gets the bots' POSTs – they never look first – but the web server answers 401/403 before WordPress runs. *WordPress login attacks* now counts them apart, like the refused `xmlrpc.php` requests already were: `wp-login.php: 71, blocked (401/403): 71, successful (302): 0 … – all refused by the web server, none reached WordPress`. `WARN_LOGIN_POSTS` counts only the POSTs that reach WordPress.
 - **A new SSH key names the file it is in:** `Access: new SSH key for web7 in /var/www/vhosts/example.com/.ssh/authorized_keys: ED25519 SHA256:… (comment) – added by you?` – so you see right away whether it lies in a web space (changeable by the subscription itself) or in a file only root can change. The baseline is unchanged (account, key, comment), so the update raises no alerts for known keys.

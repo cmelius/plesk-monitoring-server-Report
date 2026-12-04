@@ -185,6 +185,7 @@ MAIL_TLS_PORTS="25 465 587 993 995"   # ports whose certificate is checked (25/5
 DOMAIN_DNS_CHECK=1            # A/AAAA still pointing here, CAA vs. Let's Encrypt, broken DNSSEC, domain blocklists
 DOMAIN_BLOCKLISTS="dbl.spamhaus.org multi.surbl.org multi.uribl.com"   # queried via the local resolver (public ones are refused)
 HTTPS_CHECK=1                 # daily: HSTS header and http→https redirect on domains with a valid certificate (recommendation, no alert)
+XMLRPC_CHECK=1                # daily: is xmlrpc.php of the WordPress sites open or blocked (recommendation, no alert)
 # Web attack statistics (hourly) and document-root scans (daily)
 ATTACK_STATS=1                # SQLi/traversal/RCE/XSS patterns, sensitive-file probes, peaks, ModSecurity
 EXPOSED_FILES_CHECK=1         # daily: .env, .git, SQL dumps, backup archives, config copies in document roots
@@ -246,7 +247,7 @@ SYS_BIN_RE='^(/usr/local/sbin|/usr/local/bin|/usr/sbin|/usr/bin|/sbin|/bin)$'   
 # Check names. Hourly checks analyse the log lines since the previous run, daily checks run once
 # a day and are cached in $STATE_DIR/daily.txt.
 HOURLY_CHECKS="mail webmail system fail2ban web uploads logins panel persistence services backups"
-DAILY_CHECKS="updates kmodules firewall sshusers php certificates https serverdns mailtls domaindns exposed webshell mailauth mailboxes forwarding rclocal"
+DAILY_CHECKS="updates kmodules firewall sshusers php certificates https xmlrpc serverdns mailtls domaindns exposed webshell mailauth mailboxes forwarding rclocal"
 # The report is ordered by theme, not by check: each theme has the sections of its hourly checks
 # (in this order), then one block with the newest results of its daily checks. The alerts at the
 # top are grouped the same way. "certrenew" is the part of the panel check about Let's Encrypt.
@@ -258,7 +259,7 @@ THEME_MAIL="mail webmail serverdns mailtls mailauth mailboxes forwarding"
 # shellcheck disable=SC2034
 THEME_ACCESS="logins panel fail2ban persistence firewall sshusers"
 # shellcheck disable=SC2034
-THEME_WEB="web uploads certrenew certificates https domaindns exposed webshell"
+THEME_WEB="web uploads certrenew certificates https xmlrpc domaindns exposed webshell"
 # shellcheck disable=SC2034
 THEME_SYSTEM="system services backups updates kmodules php rclocal"
 
@@ -2778,6 +2779,57 @@ check_https() {   # HSTS header and http→https redirect on domains with a vali
   return 0
 }
 
+# xmlrpc.php of every WordPress site (a WordPress in the document root or one folder below it): open
+# or blocked. It is a second way in for password guessing – one request can try many passwords
+# (system.multicall) – and most sites don't need it (Jetpack and the WordPress app do). One harmless
+# request per site (system.listMethods), sent to this server whatever the DNS says: WordPress answers
+# with its list of methods = open; 401/403/404/405, or a fault in place of the list (a plugin that
+# turns XML-RPC off) = blocked. A recommendation, no alert.
+XMLRPC_BODY='<?xml version="1.0"?><methodCall><methodName>system.listMethods</methodName><params></params></methodCall>'
+xmlrpc_probe() {   # xmlrpc_probe DOMAIN PATH – "open", "blocked" or "none" (no answer)
+  local d=$1 p=$2 out code body
+  out=$(curl -sk --max-time 8 -o - -w '\n%{http_code}' -X POST -H 'Content-Type: text/xml' --data "$XMLRPC_BODY" \
+          -L --post301 --post302 --post303 --max-redirs 2 \
+          --resolve "$d:443:$PUBIP" --resolve "www.$d:443:$PUBIP" --resolve "$d:80:$PUBIP" --resolve "www.$d:80:$PUBIP" \
+          "https://$d$p/xmlrpc.php" 2>/dev/null)
+  code=${out##*$'\n'}; body=${out%$'\n'*}
+  case $code in
+    200) if [[ $body == *"<methodResponse"* && $body != *"<fault>"* ]]; then echo open; else echo blocked; fi ;;
+    401|403|404|405|406|410|429|444|451) echo blocked ;;
+    *) echo none ;;
+  esac
+}
+check_xmlrpc() {
+  local d root f rel n=0 open="" blocked=0 none="" r
+  echo ""; echo "xmlrpc.php (WordPress sites; a second way in for password guessing):"
+  [[ -n ${PUBIP:-} ]] || { echo "  skipped: public IP of the server unknown"; return 0; }
+  command -v curl >/dev/null || { echo "  skipped: curl not installed"; return 0; }
+  while IFS=$'\t' read -r d root; do
+    [[ -n $d && -d $root ]] || continue
+    ignored_domain "$d" && continue
+    # WordPress in the document root or one folder below it (e.g. /wordpress)
+    f=""; for f in "$root/xmlrpc.php" "$root"/*/xmlrpc.php; do [[ -f $f && -d ${f%/xmlrpc.php}/wp-includes ]] && break; f=""; done
+    [[ -n $f ]] || continue
+    rel=${f%/xmlrpc.php}; rel=${rel#"$root"}
+    n=$((n + 1))
+    r=$(xmlrpc_probe "$d" "$rel")
+    case $r in
+      open)    open+=" $d$rel" ;;
+      blocked) blocked=$((blocked + 1)) ;;
+      *)       none+=" $d$rel" ;;
+    esac
+  done < <(docroots | sort -u)
+  if (( n == 0 )); then echo "  no WordPress site found"; return 0; fi
+  if [[ -z $open ]]; then echo "  blocked: $blocked | open: 0 – blocked on all WordPress sites"
+  else
+    echo "  blocked: $blocked | open: $(wc -w <<<"$open") –${open// /, }" | sed 's/–, /– /'
+    echo "  Recommendation: block it where nothing needs it (Jetpack, the WordPress app) – Plesk: WP Toolkit → the site →"
+    echo "  Security → \"Block access to xmlrpc.php\"; a second way in for password guessing, many passwords per request"
+  fi
+  [[ -n $none ]] && echo "  no answer (timeout, error, redirect elsewhere):$none"
+  return 0
+}
+
 check_serverdns() {   # PTR of the server IP, HELO name, IPv6 reverse DNS
   local ptr fwd helo
   echo ""; echo "Server DNS (reverse DNS / HELO):"
@@ -3816,6 +3868,7 @@ check_enabled() {
     mailboxes) (( WARN_MAILBOX_PCT > 0 || WARN_MAILBOX_UNLIMITED_GB > 0 )) ;;
     forwarding) (( FORWARD_CHECK )) ;;
     https)     (( HTTPS_CHECK )) ;;
+    xmlrpc)    (( XMLRPC_CHECK )) ;;
     persistence) (( PERSISTENCE_CHECK )) ;;
     kmodules)  [[ -n ${RARE_MODULES// /} ]] ;;
     firewall)  (( FIREWALL_CHECK )) ;;
