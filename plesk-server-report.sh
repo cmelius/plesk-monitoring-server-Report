@@ -224,6 +224,10 @@ PHP_EOL=""                    # your own dates, win over all others, e.g. "8.6=2
 PHP_EOL_ONLINE=1              # fetch the dates from php.net once a day (kept in the state folder); 0 = never
 # Known legitimate PHP files inside wp-content/uploads (regex on the full path)
 UPLOADS_PHP_IGNORE='/uploads/mailchimp-for-wp/debug-log\.php$'
+# PHP files up to this size (bytes) that only block a directory listing – no code ("Silence is
+# golden") or only header()/http_response_code()/echo/print/exit/die with plain strings – are
+# listed apart, without an alert. 0 = every PHP file raises the alert
+UPLOADS_PLACEHOLDER_MAX=512
 
 # GeoIP: country + network operator of IPs from a local DB-IP Lite database
 # (downloaded and refreshed monthly by the script). Needs mmdblookup:
@@ -1713,8 +1717,62 @@ check_web() {   # requests, 5xx, WordPress logins, PHP errors, attack patterns, 
   rm -f "$TMP.att" "$TMP.modsec" "$TMP.scan"
 }
 
+# php_placeholder FILE – true if FILE is a placeholder that only blocks a directory listing: at
+# most UPLOADS_PLACEHOLDER_MAX bytes, one PHP block (<?php … with or without ?>, nothing after it)
+# and in it nothing but comments and the statements header(…), http_response_code(N),
+# echo/print '…', exit/die – whose arguments are only strings, numbers, true/false and
+# $_SERVER['…'] joined with "." or ",". Plugins put such files into their upload folders
+# ("Silence is golden", a 404 header). A plain allowlist, not a PHP parser, and PHP is never run:
+# anything else – a "…" string with a $ in it or backticks (PHP evaluates code in them), another
+# variable or function, a nested call, "#[" (an attribute, not a comment) – is not a placeholder,
+# and the file raises the alert as before.
+php_placeholder() {
+  local sz
+  (( UPLOADS_PLACEHOLDER_MAX > 0 )) && [[ -f $1 && ! -L $1 ]] || return 1
+  sz=$(stat -c %s "$1" 2>/dev/null) || return 1
+  (( sz <= UPLOADS_PLACEHOLDER_MAX )) || return 1
+  LC_ALL=C awk '
+    { s = s $0 "\n" }
+    END {
+      sub(/^\357\273\277/, "", s); gsub(/\r/, "", s)                 # BOM, Windows line ends
+      if (s !~ /^[ \t\n]*<\?[pP][hH][pP]([ \t\n]|$)/) exit 1
+      sub(/^[ \t\n]*<\?[pP][hH][pP]/, "", s)
+      e = index(s, "?>")                                         # end of the PHP block: only blanks after it
+      if (e) { r = substr(s, e + 2); s = substr(s, 1, e - 1); if (r !~ /^[ \t\n]*$/) exit 1 }
+      if (index(s, "<?")) exit 1
+      n = length(s); i = 1; o = ""
+      while (i <= n) {                                           # strip comments and blanks, strings → S
+        c = substr(s, i, 1); c2 = substr(s, i, 2)
+        if (c2 == "/*") { j = index(substr(s, i + 2), "*/"); if (!j) exit 1; i += j + 3; continue }
+        if (c2 == "#[") exit 1
+        if (c2 == "//" || c == "#") { j = index(substr(s, i), "\n"); if (!j) break; i += j; continue }
+        if (c == "\047" || c == "\"") {                          # a string; in "…" no $ (PHP evaluates it)
+          j = i + 1
+          while (j <= n) { d = substr(s, j, 1); if (c == "\"" && (d == "$" || substr(s, j, 2) == "\\$")) exit 1; if (d == "\\") { j += 2; continue }; if (d == c) break; j++ }
+          if (j > n) exit 1
+          o = o "S"; i = j + 1; continue
+        }
+        if (c == "`") exit 1
+        if (c != " " && c != "\t" && c != "\n") o = o c
+        i++
+      }
+      o = tolower(o)
+      a = "(s|[0-9]+|true|false|\\$_server\\[s\\])"; arg = a "([.,]" a ")*"
+      k = split(o, st, ";")
+      for (x = 1; x <= k; x++) {
+        if (st[x] == "") continue
+        if (st[x] ~ ("^header\\(" arg "\\)$")) continue
+        if (st[x] ~ /^http_response_code\([0-9]+\)$/) continue
+        if (st[x] ~ /^(echo|print)(s|\(s\))$/) continue
+        if (st[x] ~ /^(exit|die)(\((s|[0-9]+)?\))?$/) continue
+        exit 1
+      }
+      exit 0
+    }' "$1"
+}
+
 check_uploads() {   # new PHP files in wp-content/uploads
-  local SCAN_STAMP up CNT nto
+  local SCAN_STAMP up CNT nto PH="$TMPD/uploads_placeholders" NPH=0
   section "WEBROOTS: PHP files in upload folders"
   if [[ -z $VHOST_LOGS || ! -d $VHOST_LOGS ]]; then
     out "  skipped – VHOST_LOGS not found"
@@ -1735,6 +1793,14 @@ check_uploads() {   # new PHP files in wp-content/uploads
   done < <(T "$FIND_TIMEOUT" find "$(dirname "$VHOST_LOGS")" -mindepth 2 -maxdepth 7 -type d -path '*/wp-content/uploads' ! -path '*/system/*' 2>/dev/null) |
     tr '\n\0' '?\n' |   # one name per line: a line break in a name is shown as ?
     grep -vE "$UPLOADS_PHP_IGNORE" >"$TMP" || true   # (no file left: grep fails – fine)
+  : >"$PH"
+  if (( UPLOADS_PLACEHOLDER_MAX > 0 )) && [[ -s $TMP ]]; then   # placeholders apart, no alert
+    while IFS= read -r up; do
+      if php_placeholder "$up"; then printf '%s\n' "$up" >>"$PH"; else printf '%s\n' "$up"; fi
+    done <"$TMP" >"$TMP.real"
+    mv "$TMP.real" "$TMP"
+    NPH=$(wc -l <"$PH")
+  fi
   CNT=$(wc -l <"$TMP")
   if [[ -f $SCAN_STAMP ]]; then
     out "New since last run: $CNT"
@@ -1751,6 +1817,11 @@ check_uploads() {   # new PHP files in wp-content/uploads
       printf '  %s  (file date %s is older than its last change – set back, or the file was moved/its permissions changed)\n' "$up" "$(date -d "@$fm" +%F)" >>"$BODY"
     else printf '  %s\n' "$up" >>"$BODY"; fi
   done
+  if (( NPH > 0 )); then
+    out "Placeholders that only block a directory listing (no other PHP code – no alert): $NPH"
+    head -5 "$PH" | sed 's/^/    /' >>"$BODY"
+    (( NPH > 5 )) && out "    … and $(( NPH - 5 )) more"
+  fi
   # after a timeout the scan was incomplete: keep the old stamp, so the next run looks again
   if [[ $(timeouts_seen) == "$nto" ]]; then can_write_state && mv "$SCAN_STAMP.new" "$SCAN_STAMP"; fi
   return 0

@@ -70,6 +70,97 @@ newrun() { : >"$BODY"; : >"$DALERTS"; ALERTS=(); }
   [ ! -f "$STATE_DIR/last_scan" ]
 }
 
+# --- php_placeholder: files plugins put into their upload folders to block a directory listing
+ph() { printf '%b' "$1" >"$BATS_TEST_TMPDIR/p.php"; php_placeholder "$BATS_TEST_TMPDIR/p.php"; }
+noph() { if ph "$1"; then echo "taken for a placeholder: $1"; return 1; fi; }   # ("! cmd" fails no test)
+
+@test "placeholder: the variants of real plugins are recognised" {
+  ph '<?php'                                                       # WP-Optimize
+  ph '<?php\n// Silence is golden.'                                # Solid Security, Burst
+  ph '<?php\r\n// Silence is golden.'                              # Smush (Windows line ends)
+  ph '<?php\r\n// Silence is golden\r\n?>'                         # WP Migrate DB
+  ph "<?php\r\necho 'Sorry, browsing the directory is not allowed!';\r\n?>"          # Enfold (Avia)
+  ph "<?php\n header( \$_SERVER['SERVER_PROTOCOL'] . ' 404 Not Found' );\n header( 'Status: 404 Not Found' );\n"   # BackWPup
+  ph '\357\273\277<?php /* nothing */ ?>\n\n'                      # BOM, block comment, blanks after ?>
+  ph "<?PHP\nhttp_response_code(403);\nexit;\n# done"
+  ph "<?php header('HTTP/1.1 403 Forbidden', true, 403); die('No access');"
+  ph "<?php print('x'); exit()"                                    # no ; before the end
+  ph '<?php header("HTTP/1.0 404 Not Found"); exit("Forbidden \\"here\\"");'   # "…" without $
+}
+
+@test "placeholder: anything that can run code is not one" {
+  noph "<?php header(system('id'));"                                # nested call
+  noph "<?php header(\$_GET['x']);"                                 # other variable
+  noph '<?php echo "{$x()}";'                                       # double quotes evaluate code
+  noph '<?php header("Location: $u");'                              # a variable in "…"
+  noph '<?php echo "\\$";'                                           # even an escaped $: not worth the risk
+  noph '<?php echo `id`;'                                           # backticks run a command
+  noph "<?php eval(\$_POST['a']);"
+  noph "<?php // Silence is golden.\nsystem('id');"                 # code after a comment
+  noph "<?php exit(system('id'));"
+  noph "<?php ?>\n<?php system('id');"                              # a second PHP block
+  noph "<?php ?>\n<b>hello</b>"                                     # text after the block
+  noph "<?php\n#[Attr]\nfunction f(){}"                             # an attribute, not a comment
+  noph "<?= 'x' ?>"                                                 # short echo tag
+  noph "<?php /* unterminated"
+  noph "<?php echo 'unterminated;"
+  noph "<?php echo '?>'; system('id');"                             # ?> in a string ends the check
+  noph "<?php echo 'a' . 'b';"                                      # echo: one string only
+  noph "GIF89a<?php system('id');"                                  # not starting with <?php
+  noph ''
+}
+
+@test "placeholder: size limit, 0 switches it off, a symlink is never one" {
+  ph "<?php // $(printf 'x%.0s' {1..400})"
+  noph "<?php // $(printf 'x%.0s' {1..600})"
+  UPLOADS_PLACEHOLDER_MAX=0
+  noph '<?php'
+  UPLOADS_PLACEHOLDER_MAX=512
+  printf '<?php' >"$BATS_TEST_TMPDIR/t.php"; ln -s "$BATS_TEST_TMPDIR/t.php" "$BATS_TEST_TMPDIR/l.php"
+  if php_placeholder "$BATS_TEST_TMPDIR/l.php"; then false; fi
+}
+
+@test "uploads: placeholders are listed apart without an alert, real files still raise it" {
+  check_uploads; newrun
+  sleep 1
+  mkdir -p "$UP/burst-sessions" "$UP/backwpup-1-backups"
+  printf '<?php\n// Silence is golden.\n' >"$UP/burst-sessions/index.php"
+  printf "<?php\n header( 'Status: 404 Not Found' );\n" >"$UP/backwpup-1-backups/index.php"
+  check_uploads
+  run report
+  [[ $output == *"New since last run: 0"* ]]
+  [[ $output == *"Placeholders that only block a directory listing (no other PHP code – no alert): 2"* ]]
+  [[ $output == *"    $UP/burst-sessions/index.php"* && $output == *"    $UP/backwpup-1-backups/index.php"* ]]
+  run alerts
+  [ -z "$output" ]
+  newrun; sleep 1
+  printf "<?php system(\$_GET['c']);\n" >"$UP/burst-sessions/index.php"
+  check_uploads
+  run report
+  [[ $output == *"New since last run: 1"* && $output == *"  $UP/burst-sessions/index.php"* && $output != *Placeholders* ]]
+  run alerts
+  [[ $output == *"Web: 1 new PHP file(s) in wp-content/uploads – possible malware"* ]]
+}
+
+@test "uploads: UPLOADS_PLACEHOLDER_MAX=0 – a placeholder raises the alert as before" {
+  UPLOADS_PLACEHOLDER_MAX=0
+  check_uploads; newrun
+  sleep 1
+  mkdir -p "$UP/burst-sessions"; printf '<?php\n// Silence is golden.\n' >"$UP/burst-sessions/index.php"
+  check_uploads
+  run alerts
+  [[ $output == *"Web: 1 new PHP file(s) in wp-content/uploads – possible malware"* ]]
+}
+
+@test "summary: placeholder lines are not counted as new PHP files" {
+  check_uploads; newrun
+  sleep 1
+  mkdir -p "$UP/smush"; printf '<?php\n// Silence is golden.\n' >"$UP/smush/index.php"
+  check_uploads
+  run awk '/^  \//' "$BODY"
+  [ -z "$output" ]
+}
+
 # --- check_exposed: the HTTP code per path comes from a map instead of curl
 exposed_setup() {
   R="$BATS_TEST_TMPDIR/www/a.example"; mkdir -p "$R"
