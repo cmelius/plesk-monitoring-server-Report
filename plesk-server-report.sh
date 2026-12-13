@@ -194,6 +194,11 @@ EXPOSED_FILES_IGNORE='/wp-content/plugins/[^/]+/(sql|schema|install)/|/include/u
 WEBSHELL_CHECK=1              # daily: recently changed PHP files containing typical backdoor code
 WEBSHELL_IGNORE=""            # regex on the full path of findings to ignore
 WEBSHELL_FIRST_DAYS=7         # first run: scan PHP files changed within this many days
+# a finding in a plugin or theme folder: did it come with an install/update of the whole plugin?
+# Yes when at least WEBSHELL_UPDATE_PCT % of its files changed within WEBSHELL_UPDATE_MINUTES of it
+# – then a milder alert (warning instead of critical); 0 = off
+WEBSHELL_UPDATE_PCT=90
+WEBSHELL_UPDATE_MINUTES=10
 # Access & persistence (hourly): what an attacker leaves behind. Only reads, changes nothing
 PERSISTENCE_CHECK=1           # SSH keys, accounts with a login shell, sudo, cron/autostart, suspicious processes, new listening ports
 PERSISTENCE_IGNORE=""         # regex on the text of findings to ignore (e.g. a known tool running from /tmp)
@@ -3087,8 +3092,32 @@ php_config_backdoors() {   # php_config_backdoors < list of files, each ending w
     function hit() { fn = FILENAME; gsub(/[\n\t]/, "?", fn); printf "%s\t%s\n", fn, substr($0, 1, 160); done_ = 1 }
   ' 2>/dev/null
 }
+# webshell_update_hint FILE – for a finding in wp-content/plugins/<slug>/ or themes/<slug>/: how many
+# files of that plugin/theme changed (inode change time) within WEBSHELL_UPDATE_MINUTES of FILE.
+# Prints "KIND<TAB>SLUG<TAB>VERSION<TAB>SAME<TAB>TOTAL<TAB>UPDATE" (UPDATE 1 = at least
+# WEBSHELL_UPDATE_PCT % of at least 2 files: the file came with an install or update of the whole
+# plugin – WordPress replaces the folder, an attacker changes or adds single files). Nothing
+# printed outside plugin/theme folders, for unreadable files or with WEBSHELL_UPDATE_PCT=0.
+# The change time can't be set back (unlike the file date); a chmod/chown -R over the folder or a
+# restore gives the same picture as an update – the alert says so.
+webshell_update_hint() {
+  local f=$1 dir kind slug t main ver total same upd=0
+  (( WEBSHELL_UPDATE_PCT > 0 )) || return 0
+  [[ $f =~ ^(.*/wp-content/(plugins|themes)/([^/]+))/ ]] || return 0
+  dir=${BASH_REMATCH[1]}; kind=${BASH_REMATCH[2]%s}; slug=${BASH_REMATCH[3]}
+  t=$(stat -c %Z "$f" 2>/dev/null) || return 0
+  read -r total same < <(T "$FIND_TIMEOUT" find "$dir" -type f -printf '%C@\n' 2>/dev/null |
+    awk -v t="$t" -v w="$((WEBSHELL_UPDATE_MINUTES * 60))" '{ n++; d = int($1) - t; if (d < 0) d = -d; if (d <= w) s++ } END { print n + 0, s + 0 }')
+  (( total > 0 )) || return 0
+  (( same >= 2 && same * 100 >= total * WEBSHELL_UPDATE_PCT )) && upd=1
+  if [[ $kind == plugin ]]; then main=$(grep -lis -m1 'Plugin Name:' "$dir"/*.php 2>/dev/null | head -1)
+  else main="$dir/style.css"; fi
+  ver=$([[ -n $main ]] && sed -n 's/^[[:space:]*#@/]*Version:[[:space:]]*\([^[:space:]]*\).*/\1/Ip' "$main" 2>/dev/null | head -1 | LC_ALL=C tr -cd 'A-Za-z0-9._+-' | cut -c1-20)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$slug" "$ver" "$same" "$total" "$upd"
+}
 check_webshell() {   # recently changed PHP files with typical backdoor code, PHP settings in .htaccess/.user.ini
   local stamp="$STATE_DIR/webshell_scan" new="$STATE_DIR/webshell_scan.new" dom root out="" n=0 hits=0 f nto ln
+  local kind slug ver same total upd what
   # shellcheck disable=SC2016  # a grep pattern: $_POST etc. are PHP, not shell variables
   local re='eval[[:space:]]*\([[:space:]]*(base64_decode|gzinflate|gzuncompress|str_rot13|gzdecode)[[:space:]]*\(|assert[[:space:]]*\([[:space:]]*\$_(POST|GET|REQUEST|COOKIE)|\$_(POST|GET|REQUEST|COOKIE)[[:space:]]*\[[^]]*\][[:space:]]*\(|preg_replace[[:space:]]*\([[:space:]]*["'"'"'][^"'"'"']*/e["'"'"']|create_function[[:space:]]*\([^)]*\$_(POST|GET|REQUEST)|(system|shell_exec|passthru|exec|popen|proc_open)[[:space:]]*\([[:space:]]*\$_(POST|GET|REQUEST|COOKIE)'
   can_write_state && touch "$new"
@@ -3101,6 +3130,17 @@ check_webshell() {   # recently changed PHP files with typical backdoor code, PH
       [[ -n $WEBSHELL_IGNORE && $f =~ $WEBSHELL_IGNORE ]] && continue
       hits=$((hits + 1))
       out+="  $f (file date $(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null), last change $(date -d "@$(stat -c %Z "$f" 2>/dev/null || echo 0)" '+%Y-%m-%d %H:%M'))"$'\n'
+      kind=""; upd=0
+      IFS=$'\t' read -r kind slug ver same total upd < <(webshell_update_hint "$f") || true
+      if [[ -n ${kind:-} ]]; then
+        what="$kind $slug${ver:+ $ver}"
+        if (( upd )); then
+          out+="    ↳ came with an install or update of the $what: $same of $total files changed within $WEBSHELL_UPDATE_MINUTES minutes of it – most likely the ${kind}'s own code (tests, libraries)"$'\n'
+          dalert "Web: code like a webshell in $f, but it came with an install or update of the $what ($same of $total files changed at the same time) – most likely harmless; check it if nobody installed or updated the $kind then"
+          continue
+        fi
+        out+="    ↳ not part of an update: only $same of $total files of the $what changed within $WEBSHELL_UPDATE_MINUTES minutes of it"$'\n'
+      fi
       dalert "Web: suspicious code in recently changed file $f – check it (webshell/backdoor?)"
     # names end with NUL, not a line break: a folder name with a line break hides nothing; such a
     # line break is shown as ?

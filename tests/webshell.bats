@@ -26,3 +26,48 @@ setup() {
   [[ $output == *"$W/d1/bad.php (file date"* ]]
   [[ $output != *good.php* ]]
 }
+
+@test "a finding that came with a plugin update: milder alert, plugin and version named" {
+  local p="$W/d1/wp-content/plugins/demo"
+  mkdir -p "$p/vendor/lib/tests"
+  printf '<?php\n/*\n * Plugin Name: Demo\n * Version: 4.2.1\n */\n' >"$p/demo.php"
+  for i in 1 2 3 4 5 6 7 8; do printf '<?php echo %s;\n' "$i" >"$p/f$i.php"; done
+  printf '%s\n' "$BACKDOOR" >"$p/vendor/lib/tests/ClientTest.php"
+  run check_webshell
+  [[ $output == *"    ↳ came with an install or update of the plugin demo 4.2.1: 10 of 10 files changed within 10 minutes of it"* ]]
+  [[ $output == *"1 document root(s) scanned, 1 suspicious file(s)"* ]]
+  check_webshell >/dev/null
+  run alerts
+  [[ $output == "Web: code like a webshell in $p/vendor/lib/tests/ClientTest.php, but it came with an install or update of the plugin demo 4.2.1 (10 of 10 files changed at the same time) – most likely harmless; check it if nobody installed or updated the plugin then" ]]
+  [[ $(alert_severity "$output") == warning ]]
+}
+
+@test "a single changed file in a plugin: critical alert as before, marked as not part of an update" {
+  local p="$W/d1/wp-content/plugins/demo"
+  mkdir -p "$p"
+  printf '<?php\n/* Plugin Name: Demo\n   Version: 1.0 */\n' >"$p/demo.php"
+  for i in 1 2 3 4 5 6 7 8; do printf '<?php echo %s;\n' "$i" >"$p/f$i.php"; done
+  sleep 2
+  printf '%s\n' "$BACKDOOR" >"$p/f9.php"
+  WEBSHELL_UPDATE_MINUTES=0
+  check_webshell >"$TMPD/out"
+  [[ $(cat "$TMPD/out") == *"    ↳ not part of an update: only 1 of 10 files of the plugin demo 1.0 changed within 0 minutes of it"* ]]
+  run alerts
+  [[ $output == "Web: suspicious code in recently changed file $p/f9.php – check it (webshell/backdoor?)" ]]
+  [[ $(alert_severity "$output") == critical ]]
+}
+
+@test "theme: version from style.css; WEBSHELL_UPDATE_PCT=0 turns the update check off" {
+  local t="$W/d1/wp-content/themes/shiny"
+  mkdir -p "$t"
+  printf '/*\nTheme Name: Shiny\nVersion: 2.0\n*/\n' >"$t/style.css"
+  printf '%s\n' "$BACKDOOR" >"$t/functions.php"
+  run check_webshell
+  [[ $output == *"the theme shiny 2.0: 2 of 2 files"* ]]
+  WEBSHELL_UPDATE_PCT=0
+  : >"$DALERTS"; rm -f "$STATE_DIR"/webshell_scan
+  check_webshell >"$TMPD/out"
+  [[ $(cat "$TMPD/out") != *"↳"* ]]
+  run alerts
+  [[ $output == "Web: suspicious code in recently changed file $t/functions.php"* ]]
+}
