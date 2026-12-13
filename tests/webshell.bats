@@ -36,10 +36,9 @@ setup() {
   run check_webshell
   [[ $output == *"    ↳ came with an install or update of the plugin demo 4.2.1: 10 of 10 files changed within 10 minutes of it"* ]]
   [[ $output == *"1 document root(s) scanned, 1 suspicious file(s)"* ]]
-  check_webshell >/dev/null
-  run alerts
-  [[ $output == "Web: code like a webshell in $p/vendor/lib/tests/ClientTest.php, but it came with an install or update of the plugin demo 4.2.1 (10 of 10 files changed at the same time) – most likely harmless; check it if nobody installed or updated the plugin then" ]]
-  [[ $(alert_severity "$output") == warning ]]
+  a=$(alerts | grep -v '^$')
+  [[ $a == "Web: code like a webshell in $p/vendor/lib/tests/ClientTest.php, but it came with an install or update of the plugin demo 4.2.1 (10 of 10 files changed at the same time) – most likely harmless; check it if nobody installed or updated the plugin then" ]]
+  [[ $(alert_severity "$a") == warning ]]
 }
 
 @test "a single changed file in a plugin: critical alert as before, marked as not part of an update" {
@@ -52,9 +51,9 @@ setup() {
   WEBSHELL_UPDATE_MINUTES=0
   check_webshell >"$TMPD/out"
   [[ $(cat "$TMPD/out") == *"    ↳ not part of an update: only 1 of 10 files of the plugin demo 1.0 changed within 0 minutes of it"* ]]
-  run alerts
-  [[ $output == "Web: suspicious code in recently changed file $p/f9.php – check it (webshell/backdoor?)" ]]
-  [[ $(alert_severity "$output") == critical ]]
+  a=$(alerts | grep -v '^$')
+  [[ $a == "Web: suspicious code in recently changed file $p/f9.php – check it (webshell/backdoor?)" ]]
+  [[ $(alert_severity "$a") == critical ]]
 }
 
 @test "theme: version from style.css; WEBSHELL_UPDATE_PCT=0 turns the update check off" {
@@ -68,6 +67,6 @@ setup() {
   : >"$DALERTS"; rm -f "$STATE_DIR"/webshell_scan
   check_webshell >"$TMPD/out"
   [[ $(cat "$TMPD/out") != *"↳"* ]]
-  run alerts
-  [[ $output == "Web: suspicious code in recently changed file $t/functions.php"* ]]
+  a=$(alerts | grep -v '^$')
+  [[ $a == "Web: suspicious code in recently changed file $t/functions.php"* ]]
 }
