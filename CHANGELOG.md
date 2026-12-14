@@ -2,7 +2,7 @@
 
 All notable changes to `plesk-server-report.sh`. The format follows [Keep a Changelog](https://keepachangelog.com/), versions follow [Semantic Versioning](https://semver.org/). Released versions are on the [releases page](https://github.com/cmelius/plesk-monitoring-server-Report/releases); the version of a running script is shown in the first line of every report and with `--version`.
 
-## [1.23.0] – not yet released (on `main`)
+## [1.23.0] – 2026-12-14
 
 ### Added
 - **Daily check `xmlrpc` (WEB): is `xmlrpc.php` of the WordPress sites open or blocked?** It is a second way in for password guessing – one request can try many passwords (`system.multicall`) – and most sites don't need it; until now the report only showed it during an attack (`xmlrpc.php is NOT blocked`). One harmless request per WordPress site (`system.listMethods`, sent to this server whatever the DNS says): WordPress answering with its list of methods = open; 401/403/404/405 or a fault instead of the list (a plugin that turns XML-RPC off) = blocked. WordPress in the document root or one folder below it. `blocked: 17 | open: 2 – agency.example, blog.example` with a recommendation; no alert. `XMLRPC_CHECK=0` turns it off.
