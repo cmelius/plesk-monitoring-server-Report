@@ -70,3 +70,20 @@ setup() {
   a=$(alerts | grep -v '^$')
   [[ $a == "Web: suspicious code in recently changed file $t/functions.php"* ]]
 }
+
+@test "named pipes in a plugin or theme folder don't block the scan" {
+  local p="$W/d1/wp-content/plugins/demo" t="$W/d1/wp-content/themes/shiny" pid i
+  mkdir -p "$p" "$t"
+  printf '<?php\n/* Plugin Name: Demo\n   Version: 1.0 */\n' >"$p/demo.php"
+  printf '%s\n' "$BACKDOOR" >"$p/bad.php"; mkfifo "$p/a.php"
+  printf '%s\n' "$BACKDOOR" >"$t/functions.php"; mkfifo "$t/style.css"
+  check_webshell >"$TMPD/out" 3>&- &
+  pid=$!
+  for i in {1..100}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then   # hangs: open the pipes for writing, so that the readers end
+    : <>"$p/a.php"; pkill -P "$pid" || true; kill "$pid"; false
+  fi
+  grep -qF "$p/bad.php (file date" "$TMPD/out"
+  grep -qF "$t/functions.php (file date" "$TMPD/out"
+  grep -qF "the plugin demo 1.0:" "$TMPD/out"
+}

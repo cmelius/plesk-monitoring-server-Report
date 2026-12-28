@@ -2,6 +2,22 @@
 
 All notable changes to `plesk-server-report.sh`. The format follows [Keep a Changelog](https://keepachangelog.com/), versions follow [Semantic Versioning](https://semver.org/). Released versions are on the [releases page](https://github.com/cmelius/plesk-monitoring-server-Report/releases); the version of a running script is shown in the first line of every report and with `--version`.
 
+## [1.23.1] – not yet released (on `main`)
+
+Security fixes. **Please update, on servers with a Bash older than 5.2 (RHEL 8 and 9 and their derivatives, Ubuntu 22.04, Debian 12 and older: `bash --version`) right away.** Reported privately, with a detailed analysis – thank you!
+
+### Security
+- **A crafted login name in the mail log could run a command as root (Bash before 5.2).** The check for failed logins to mailboxes that don't exist handled login names in a way that is not safe with older Bash versions; now they are only ever treated as text. Reproduced in a test with Bash 4.4, 5.0 and 5.1, not with 5.2; whether Plesk logs such a name unchanged is not known. A similar place in the check for new login shells is hardened too.
+- **A named pipe in a plugin or theme folder could block the webshell scan.** For a finding in a plugin or theme the script reads its version from the plugin's main file or `style.css`; a named pipe in that place made it wait until `MAX_RUNTIME` stopped the run, and the daily checks of that day were missing. Now only regular files are read, with a time limit.
+- **A folder name could make the script send masses of requests.** The checks `exposed` and `xmlrpc` passed folder names to curl as they are, and curl reads `[1-999999]` or `{a,b}` in a URL as a list. Now every finding is one request (`--globoff`), and the path is percent-encoded.
+
+### Fixed
+- **A stopped run no longer costs the daily results.** The daily checks were marked as done before they ran; a run stopped during them (time limit, killed) lost them – the webshell scan too – until the next day. Now the next run repeats them without the check that was running, and an alert names it: `Script: the daily check webshell was skipped – …`. After three stopped runs the script gives up for the day, with an alert, so that the rest of the report still comes. New state file `daily_unfinished`.
+- **Exposed files in folders with a space, `?`, `#` or `%` in their name** were asked for under the wrong address, so a publicly reachable file could be reported as not served.
+
+### Changed
+- Tests: also run with the Bash of RHEL 8 and 9 (containers in the GitHub workflow); new tests for the points above.
+
 ## [1.23.0] – 2026-12-14
 
 ### Added

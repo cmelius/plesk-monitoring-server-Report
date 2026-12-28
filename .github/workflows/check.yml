@@ -1,6 +1,8 @@
 # Checks every push and pull request: shell syntax, shellcheck (no findings allowed),
 # that STATE-FILES.md matches the description built into the script, and the bats tests
-# in tests/ – once with mawk (Debian's awk) and once with gawk (RHEL's awk).
+# in tests/ – once with mawk (Debian's awk) and once with gawk (RHEL's awk), and again in
+# containers with the older Bash of RHEL 8 (4.4) and RHEL 9 (5.1): it expands some expressions
+# differently, and tests/hostile.bats must hold there too.
 # Uses shellcheck and the Ubuntu packages bats, mawk, gawk – no third-party actions.
 name: check
 
@@ -40,3 +42,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/awk"
           ln -s "$(command -v ${{ matrix.awk }})" "$RUNNER_TEMP/awk/awk"
           AWK_DIR="$RUNNER_TEMP/awk" bats tests/
+
+  test-rhel:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["almalinux:8", "almalinux:9"]
+    steps:
+      - uses: actions/checkout@v5
+      - name: bats in ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "docker.io/library/${{ matrix.image }}" bash -c '
+            set -e
+            dnf -y -q install epel-release
+            dnf -y -q install bats gawk diffutils findutils procps-ng util-linux iproute bind-utils openssl openssh-clients python3 which
+            bash --version | head -1
+            bats tests/'

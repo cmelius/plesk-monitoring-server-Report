@@ -201,3 +201,17 @@ code() { printf '%s %s\n' "$1" "$2" >>"$CODES"; }
   [[ $output == *"6 finding(s)"* ]]
   [[ $output == *"a.example/phpinfo.php – PUBLICLY REACHABLE"* ]]
 }
+
+@test "exposed: a folder name with URL ranges or special characters is one request for that very path" {
+  exposed_setup
+  curl() { printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/calls"; printf 404; }
+  mkdir -p "$R/[1-999999]" "$R/{a,b}" "$R/a?b#c d" "$R/ü"
+  touch "$R/[1-999999]/.env" "$R/{a,b}/.env" "$R/a?b#c d/.env" "$R/ü/.env"
+  run check_exposed
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/calls")" -eq 4 ]
+  [ "$(grep -c -- '--globoff' "$BATS_TEST_TMPDIR/calls")" -eq 4 ]
+  grep -qF 'https://a.example/%5B1-999999%5D/.env' "$BATS_TEST_TMPDIR/calls"
+  grep -qF 'https://a.example/%7Ba%2Cb%7D/.env' "$BATS_TEST_TMPDIR/calls"
+  grep -qF 'https://a.example/a%3Fb%23c%20d/.env' "$BATS_TEST_TMPDIR/calls"
+  grep -qF 'https://a.example/%C3%BC/.env' "$BATS_TEST_TMPDIR/calls"
+}

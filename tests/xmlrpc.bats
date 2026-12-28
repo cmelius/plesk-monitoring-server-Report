@@ -53,3 +53,14 @@ setup() {
   run check_xmlrpc
   [[ $output == *"  no WordPress site found"* ]]
 }
+
+@test "a WordPress folder named like a URL range is one request for that very path" {
+  local r="$BATS_TEST_TMPDIR/vh/range.example/httpdocs"
+  mkdir -p "$r/[1-999999]/wp-includes"; touch "$r/[1-999999]/xmlrpc.php"
+  DOCROOTS_CACHE="range.example"$'\t'"$r"$'\n'
+  curl() { printf '%s\n' "$*" >>"$BATS_TEST_TMPDIR/calls"; printf 'Forbidden\n403'; }
+  run check_xmlrpc
+  [ "$(grep -c 'https://' "$BATS_TEST_TMPDIR/calls")" -eq 1 ]
+  grep -q -- '--globoff' "$BATS_TEST_TMPDIR/calls"
+  grep -qF 'https://range.example/%5B1-999999%5D/xmlrpc.php' "$BATS_TEST_TMPDIR/calls"
+}

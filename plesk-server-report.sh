@@ -84,7 +84,7 @@
 # License: MIT. No warranty – read the code before running it as root.
 # =============================================================================
 
-VERSION=1.23.0
+VERSION=1.23.1
 
 set -uo pipefail
 export LC_ALL=C
@@ -1254,7 +1254,9 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
     printf '  %6d  %s%s\n' "$n" "$who" "${NOU[$who]+  – no such mailbox}" >>"$BODY"
   done < <(grep '^FUSR' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr | head -5)
   if (( ${#NOU[@]} )); then
-    n=0; for who in "${!NOU[@]}"; do n=$(( n + NOU[$who] )); done
+    # ${NOU[$who]}, never NOU[$who]: inside (( )) Bash before 5.2 expands the key a second time and
+    # would run a $(command) in a login name
+    n=0; for who in "${!NOU[@]}"; do n=$(( n + ${NOU[$who]} )); done
     out "  Login names that don't exist: ${#NOU[@]} (${n} attempts) – guessed by attackers, or a device of a deleted mailbox"
   fi
   old_password_check
@@ -2238,8 +2240,8 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
     bulkn[${v##*, shell }]=$(( ${bulkn[${v##*, shell }]:-0} + 1 )); bulk[${v##*, shell }]+="${bulk[${v##*, shell }]:+, }$k"
   done <"$TMP.a.add"
   for key in "${!bulkn[@]}"; do
-    if (( bulkn[$key] > PERSIST_BULK )); then
-      w=${bulk[$key]}; (( bulkn[$key] > 5 )) && w="$(cut -d, -f1-5 <<<"$w"), …"
+    if (( ${bulkn[$key]} > PERSIST_BULK )); then   # ${…}: see NOU in check_mail
+      w=${bulk[$key]}; (( ${bulkn[$key]} > 5 )) && w="$(cut -d, -f1-5 <<<"$w"), …"
       alert "Access: ${bulkn[$key]} accounts got the login shell $key in one run (new or changed: $w) – done by you?"
     else unset 'bulk[$key]'; fi
   done
@@ -2864,10 +2866,10 @@ check_https() {   # HSTS header and http→https redirect on domains with a vali
 XMLRPC_BODY='<?xml version="1.0"?><methodCall><methodName>system.listMethods</methodName><params></params></methodCall>'
 xmlrpc_probe() {   # xmlrpc_probe DOMAIN PATH – "open", "blocked" or "none" (no answer)
   local d=$1 p=$2 out code body
-  out=$(curl -sk --max-time 8 -o - -w '\n%{http_code}' -X POST -H 'Content-Type: text/xml' --data "$XMLRPC_BODY" \
+  out=$(curl -sk --globoff --max-time 8 -o - -w '\n%{http_code}' -X POST -H 'Content-Type: text/xml' --data "$XMLRPC_BODY" \
           -L --post301 --post302 --post303 --max-redirs 2 \
           --resolve "$d:443:$PUBIP" --resolve "www.$d:443:$PUBIP" --resolve "$d:80:$PUBIP" --resolve "www.$d:80:$PUBIP" \
-          "https://$d$p/xmlrpc.php" 2>/dev/null)
+          "https://$d$(url_path "$p")/xmlrpc.php" 2>/dev/null)
   code=${out##*$'\n'}; body=${out%$'\n'*}
   case $code in
     200) if [[ $body == *"<methodResponse"* && $body != *"<fault>"* ]]; then echo open; else echo blocked; fi ;;
@@ -3035,6 +3037,16 @@ check_domaindns() {   # still pointing here?, CAA vs. Let's Encrypt, DNSSEC, dom
   return 0
 }
 
+# url_path PATH – percent-encoded for a URL: a space, ? or # in a folder name would ask for another path
+url_path() {
+  local LC_ALL=C s=$1 o="" c h i   # C locale: byte by byte
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    if [[ $c == [A-Za-z0-9._~/-] ]]; then o+=$c
+    else printf -v h '%d' "'$c"; printf -v h '%%%02X' "$(( h & 255 ))"; o+=$h; fi
+  done
+  printf '%s' "$o"
+}
 check_exposed() {   # .env, .git, dumps, backups, config copies in document roots (with reachability test)
   local dom root f rel code out="" n=0 found=0 pub=0 nblk ex nerr exerr
   echo ""; echo "Exposed files in document roots (.env, .git, dumps, backups, config copies, info/admin tools):"
@@ -3044,8 +3056,8 @@ check_exposed() {   # .env, .git, dumps, backups, config copies in document root
     while IFS= read -r f; do
       [[ -n $EXPOSED_FILES_IGNORE && $f =~ $EXPOSED_FILES_IGNORE ]] && continue
       rel=${f#"$root"}; [[ -d $f ]] && rel+="/"
-      # is it really reachable from the internet?
-      code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 6 --resolve "$dom:443:${PUBIP:-127.0.0.1}" "https://$dom$rel$([[ -d $f ]] && echo HEAD)" 2>/dev/null)
+      # is it really reachable from the internet? (--globoff: a folder named [1-999999] is one request)
+      code=$(curl -sk --globoff -o /dev/null -w '%{http_code}' --max-time 6 --resolve "$dom:443:${PUBIP:-127.0.0.1}" "https://$dom$(url_path "$rel")$([[ -d $f ]] && echo HEAD)" 2>/dev/null)
       found=$((found + 1))
       if [[ $code == 200 ]]; then
         out+="  $dom$rel – PUBLICLY REACHABLE (HTTP 200)"$'\n'; pub=$((pub + 1))
@@ -3110,9 +3122,12 @@ webshell_update_hint() {
     awk -v t="$t" -v w="$((WEBSHELL_UPDATE_MINUTES * 60))" '{ n++; d = int($1) - t; if (d < 0) d = -d; if (d <= w) s++ } END { print n + 0, s + 0 }')
   (( total > 0 )) || return 0
   (( same >= 2 && same * 100 >= total * WEBSHELL_UPDATE_PCT )) && upd=1
-  if [[ $kind == plugin ]]; then main=$(grep -lis -m1 'Plugin Name:' "$dir"/*.php 2>/dev/null | head -1)
+  # regular files only, with a time limit: reading a named pipe (mkfifo x.php) would wait forever
+  if [[ $kind == plugin ]]; then
+    main=$(T "$FIND_TIMEOUT" find "$dir" -maxdepth 1 -type f -name '*.php' -print0 2>/dev/null | LC_ALL=C sort -z |
+      T "$FIND_TIMEOUT" xargs -r -0 grep -lis -m1 'Plugin Name:' 2>/dev/null | head -1)
   else main="$dir/style.css"; fi
-  ver=$([[ -n $main ]] && sed -n 's/^[[:space:]*#@/]*Version:[[:space:]]*\([^[:space:]]*\).*/\1/Ip' "$main" 2>/dev/null | head -1 | LC_ALL=C tr -cd 'A-Za-z0-9._+-' | cut -c1-20)
+  ver=$([[ -f $main ]] && T "$FIND_TIMEOUT" sed -n 's/^[[:space:]*#@/]*Version:[[:space:]]*\([^[:space:]]*\).*/\1/Ip' "$main" 2>/dev/null | head -1 | LC_ALL=C tr -cd 'A-Za-z0-9._+-' | cut -c1-20)
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$slug" "$ver" "$same" "$total" "$upd"
 }
 check_webshell() {   # recently changed PHP files with typical backdoor code, PHP settings in .htaccess/.user.ini
@@ -4033,14 +4048,19 @@ run_daily() {
   : >"$DALERTS"
   [[ -n ${DJSON:-} ]] && : >"$DJSON"
   echo "As of: $(date '+%Y-%m-%d %H:%M %Z')"
-  detect_pubip6
+  daily_mark _start; detect_pubip6; daily_mark
   for c in "$@"; do
     check_enabled "$c" || continue
     check_needs_dig "$c" && ! command -v dig >/dev/null && continue
     step "daily: $c"; CUR_CHECK=$c
     [[ -n ${DJSON:-} ]] && s=$(fsize "${DAILY_OUT:-}")
     t1=$SECONDS
-    "check_$c"
+    if [[ " ${DAILY_SKIP:-} " == *" $c "* ]]; then
+      echo ""; echo "Check $c: skipped – an earlier run today was stopped during it. Run it by hand to see why: $(basename "$0") --only $c"
+      dalert "Script: the daily check $c was skipped – an earlier run today was stopped during it (blocked?), its results are missing today; run it by hand to see why: $(basename "$0") --only $c"
+    else
+      daily_mark "$c"; "check_$c"; daily_mark
+    fi
     dt+=("$(( SECONDS - t1 )) $c")
     [[ -n ${DJSON:-} ]] && jline S "$c" 1 "$s" "$(fsize "${DAILY_OUT:-}")" >>"$DJSON"
   done
@@ -4172,19 +4192,35 @@ self_sum() {   # self_sum – short checksum of this script and its configuratio
   cat "$(readlink -f "$0" 2>/dev/null || echo "$0")" "$CONF" 2>/dev/null |
     { sha256sum 2>/dev/null || cksum; } | awk '{print substr($1, 1, 12)}'
 }
+# daily_mark [CHECK] – note the daily check about to run in daily_unfinished; without CHECK: it is done
+daily_mark() {
+  [[ -n ${DAILY_UN:-} ]] || return 0
+  if [[ -n ${1:-} ]]; then echo "$1" >>"$DAILY_UN"; else sed -i '$d' "$DAILY_UN"; fi
+}
+# An aborted run (MAX_RUNTIME, killed) must not cost the results of the day: the next run repeats the
+# daily checks without the one that was running – so a check somebody manages to block takes only
+# itself out, and an alert says so. After DAILY_TRIES aborted runs: no more tries until the next day,
+# so that the hourly part still gets reported.
+DAILY_TRIES=3
 daily_checks() {
-  local daily="$STATE_DIR/daily.txt" stamp
+  local daily="$STATE_DIR/daily.txt" stamp un="$STATE_DIR/daily_unfinished" DAILY_UN="" DAILY_SKIP="" bad
   DALERTS="$STATE_DIR/daily_alerts.txt"; DAILY_TEXT=$daily; DJSON="$STATE_DIR/daily_index.txt"
   rm -f "$STATE_DIR/daily_json.txt"   # its name before 1.21.0, written only with JSON_REPORT=1
   stamp="$(date +%F) $VERSION $(self_sum) $(pkgdb_stamp) $(boot_stamp)"
-  if [[ $(cat "$STATE_DIR/daily_date" 2>/dev/null) != "$stamp" ]]; then
-    # mark the day first: if a daily check makes the run abort, the next runs still report hourly
+  # a new day (or script, configuration, packages …), or repeat by hand (rm daily_date): start afresh
+  if [[ $(cat "$STATE_DIR/daily_date" 2>/dev/null) != "$stamp" ]]; then echo "$stamp" >"$un"; fi
+  if [[ -f $un ]]; then bad=$(tail -n +2 "$un" | sort -u | xargs); fi
+  if [[ -f $un ]] && (( $(wc -l <"$un") > DAILY_TRIES )); then
+    alert "Script: the daily checks could not finish today – $DAILY_TRIES runs were stopped during them (${bad//_start/start}); the daily results are those of an earlier day"
+  elif [[ -f $un ]]; then
+    DAILY_UN=$un; DAILY_SKIP=$bad
     echo "$stamp" >"$STATE_DIR/daily_date"
     DJSON+=.new                            # text and index of the same run, both or neither
     # shellcheck disable=SC2086  # a list of check names, one argument each – split on purpose
     DAILY_OUT=$daily.new run_daily $DAILY_CHECKS >"$daily.new" 2>/dev/null; mv "$daily.new" "$daily"
     DJSON=${DJSON%.new}
     if [[ -f $DJSON.new ]]; then mv "$DJSON.new" "$DJSON"; else rm -f "$DJSON"; fi
+    rm -f "$un"
   fi
   daily_parts "$daily" "$DJSON"
   replay_daily_alerts
@@ -5171,6 +5207,7 @@ is always reported). Processes are not stored – they are checked live in every
 | File | Content |
 |---|---|
 | `daily_date` | the day (YYYY-MM-DD), the script version, a checksum of the script and its configuration file, the time of the package database and the boot ID of the last daily checks – they run in the first run of a new day, and right after the script or the configuration file changed, packages were installed or the server was rebooted (so an installed update, and "reboot required" after the reboot, leave the report at once). Delete it to run them again in the next run. |
+| `daily_unfinished` | exists only while the daily checks run: the content of `daily_date`, then the name of the check that is running. If it is still there at the next run, that run was stopped during the check; the daily checks are repeated without it (one more line per stopped run, at most 3 tries a day) |
 | `daily.txt` | their output, repeated in every report of that day – each check's text at the end of its theme (MAIL, ACCESS, WEB, SYSTEM). |
 | `daily_alerts.txt` | their alerts, repeated in every report of that day. |
 | `daily_index.txt` | the check of each daily alert and where each check's text is in `daily.txt`: for the theme they are shown under (and for the JSON report). Before 1.21.0 `daily_json.txt`, only with `JSON_REPORT=1`. |
@@ -5754,6 +5791,8 @@ on_exit() {
     else
       printf '%s\t%s\t%s\t%s\t%s\n' "$$" "${RUN_START:-}" "${NOW:-}" "${STEP:-}" "$rc" >"$RUNFILE"
       logger -t plesk-server-report "run aborted (exit code $rc) during: ${STEP:-?}" 2>/dev/null
+      # Ctrl-C says nothing about the check that was running: the next run includes it again
+      if (( rc == 130 )) && [[ ${STEP:-} == daily:* && -s $STATE_DIR/daily_unfinished ]]; then sed -i '$d' "$STATE_DIR/daily_unfinished"; fi
     fi
   fi
   [[ -n ${TMPD:-} ]] && rm -rf "$TMPD"

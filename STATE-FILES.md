@@ -76,6 +76,7 @@ is always reported). Processes are not stored – they are checked live in every
 | File | Content |
 |---|---|
 | `daily_date` | the day (YYYY-MM-DD), the script version, a checksum of the script and its configuration file, the time of the package database and the boot ID of the last daily checks – they run in the first run of a new day, and right after the script or the configuration file changed, packages were installed or the server was rebooted (so an installed update, and "reboot required" after the reboot, leave the report at once). Delete it to run them again in the next run. |
+| `daily_unfinished` | exists only while the daily checks run: the content of `daily_date`, then the name of the check that is running. If it is still there at the next run, that run was stopped during the check; the daily checks are repeated without it (one more line per stopped run, at most 3 tries a day) |
 | `daily.txt` | their output, repeated in every report of that day – each check's text at the end of its theme (MAIL, ACCESS, WEB, SYSTEM). |
 | `daily_alerts.txt` | their alerts, repeated in every report of that day. |
 | `daily_index.txt` | the check of each daily alert and where each check's text is in `daily.txt`: for the theme they are shown under (and for the JSON report). Before 1.21.0 `daily_json.txt`, only with `JSON_REPORT=1`. |
