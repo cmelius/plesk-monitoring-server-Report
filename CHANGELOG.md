@@ -2,9 +2,9 @@
 
 All notable changes to `plesk-server-report.sh`. The format follows [Keep a Changelog](https://keepachangelog.com/), versions follow [Semantic Versioning](https://semver.org/). Released versions are on the [releases page](https://github.com/cmelius/plesk-monitoring-server-Report/releases); the version of a running script is shown in the first line of every report and with `--version`.
 
-## [1.23.1] – not yet released (on `main`)
+## [1.23.1] – 2026-12-29
 
-Security fixes. **Please update, on servers with a Bash older than 5.2 (RHEL 8 and 9 and their derivatives, Ubuntu 22.04, Debian 12 and older: `bash --version`) right away.** Reported privately, with a detailed analysis – thank you!
+Security fixes. **Please update, on servers with a Bash older than 5.2 (RHEL 8 and 9 and their derivatives, Ubuntu 22.04, Debian 11 and older: `bash --version`) right away.** Reported privately by [jweiland.net](https://jweiland.net), with a detailed analysis – thank you!
 
 ### Security
 - **A crafted login name in the mail log could run a command as root (Bash before 5.2).** The check for failed logins to mailboxes that don't exist handled login names in a way that is not safe with older Bash versions; now they are only ever treated as text. Reproduced in a test with Bash 4.4, 5.0 and 5.1, not with 5.2; whether Plesk logs such a name unchanged is not known. A similar place in the check for new login shells is hardened too.
