@@ -10,6 +10,7 @@ All notable changes to `plesk-server-report.sh`. The format follows [Keep a Chan
 - **Daily hint for BIND on a server without IPv6 (SYSTEM).** From `WARN_NAMED_IPV6` (default 100) failed IPv6 lookups in 24 hours on, the report recommends to run BIND with `-4`. No alert; `0` turns the check off.
 
 ### Fixed
+- **A certificate only for `webmail.example.com` counted as valid for `example.com`.** Typical case: a website has moved to another hosting provider, but its mail stayed on this server. Plesk then still renews a certificate, which only covers the webmail. The daily checks of certificates and HTTPS looked for the domain anywhere in the names of the certificate and so took it for a certificate of the website. The report said "1 domain(s) with a certificate point elsewhere and were skipped", and the domain was missing from the list "no matching certificate". In the same way, a website on this server whose certificate really doesn't cover it could go unnoticed. Now the name has to match exactly, or by a wildcard of the level above (`*.example.com` for `shop.example.com`).
 - **`--self-update --edge` right after a release** called the script on `main` a development version and warned "NOT A RELEASE", although it was the released file. It now compares the two and says `main is the release 1.23.1`.
 
 - **`summary.txt` left out two things the single reports have:** mail logins from datacenters inside `ALLOWED_COUNTRIES` (now summed per mailbox and IP), and how many login attempts used names that don't exist.

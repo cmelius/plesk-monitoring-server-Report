@@ -2848,16 +2848,27 @@ cert_scan() {
   done
   return 0
 }
+# cert_covers DOMAIN CERT-INFO – true if the certificate is valid for DOMAIN itself: a name in it is the
+# domain, or a wildcard of the level above. webmail.DOMAIN alone is not enough (Plesk issues such a
+# certificate for a domain whose website is elsewhere)
+cert_covers() {
+  local d=${1,,} n names
+  read -r -a names <<<"$(grep -o 'DNS:[^,]*' <<<"$2" | sed 's/^DNS://' | tr '[:upper:]' '[:lower:]' | xargs)"
+  for n in "${names[@]}"; do
+    [[ $n == "$d" ]] && return 0
+    [[ $d == *.*.* && $n == "*.${d#*.}" ]] && return 0
+  done
+  return 1
+}
 check_certificates() {   # expiry of all site certificates and the panel certificate
-  local now d c end days san soon=0 nossl=""
+  local now d c end days soon=0 nossl=""
   echo ""; echo "TLS certificates:"
   cert_scan
   now=$(date +%s)
   for d in $(site_domains); do
     c=${CERT_INFO[$d]}
     [[ -z $c ]] && { nossl+=" $d"; continue; }
-    san=$(grep -o 'DNS:[^,]*' <<<"$c" | sed 's/DNS://' | xargs)
-    if ! grep -qwF -- "$d" <<<"$san" && ! grep -qF -- "*.${d#*.}" <<<"$san"; then nossl+=" $d"; continue; fi
+    cert_covers "$d" "$c" || { nossl+=" $d"; continue; }
     end=$(sed -n 's/^notAfter=//p' <<<"$c"); days=$(( ($(date -d "$end" +%s) - now) / 86400 ))
     if (( days < WARN_CERT_DAYS )); then
       echo "  $d: expires in $days days ($end)"; soon=$((soon + 1))
@@ -2877,7 +2888,7 @@ https_head() {
 same_site() { [[ $1 =~ ^https?://(www\.)?${2//./\\.}(:[0-9]+)?(/|$) ]]; }
 
 check_https() {   # HSTS header and http→https redirect on domains with a valid certificate that point here
-  local now d c san end h loc a n=0 skip=0 nohsts="" noredir="" noans=""
+  local now d c end h loc a n=0 skip=0 nohsts="" noredir="" noans=""
   echo ""; echo "HTTPS (HSTS and http→https redirect; domains with a valid certificate that point here):"
   [[ -n ${PUBIP:-} ]] || { echo "  skipped: public IP of the server unknown"; return 0; }
   command -v curl >/dev/null || { echo "  skipped: curl not installed"; return 0; }
@@ -2887,8 +2898,7 @@ check_https() {   # HSTS header and http→https redirect on domains with a vali
     [[ $d == "$HOST" || $d =~ ^[0-9.]+$ ]] && continue
     # only domains whose certificate is valid for them – the others can't use HSTS (aliases, redirects, mail-only)
     c=${CERT_INFO[$d]}; [[ -z $c ]] && continue
-    san=$(grep -o 'DNS:[^,]*' <<<"$c" | sed 's/DNS://' | xargs)
-    grep -qwF -- "$d" <<<"$san" || grep -qF -- "*.${d#*.}" <<<"$san" || continue
+    cert_covers "$d" "$c" || continue
     end=$(sed -n 's/^notAfter=//p' <<<"$c"); (( $(date -d "$end" +%s 2>/dev/null || echo 0) > now )) || continue
     # only domains that point here – elsewhere (CDN, other hoster) this server's headers don't matter
     a=$(DIGQ A "$d" | grep -E '^[0-9.]+$' | xargs)
