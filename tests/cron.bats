@@ -6,7 +6,8 @@ load helper
 setup() {
   load_script
   C="$BATS_TEST_TMPDIR/etc"; mkdir -p "$C/cron.d" "$C/systemd" "$BATS_TEST_TMPDIR/opt"
-  SELF="$BATS_TEST_TMPDIR/opt/plesk-server-report.sh"; touch "$SELF"
+  # like script_self: older bats (RHEL 8) have a // in the path of the test directory
+  touch "$BATS_TEST_TMPDIR/opt/plesk-server-report.sh"; SELF=$(readlink -f "$BATS_TEST_TMPDIR/opt/plesk-server-report.sh")
   script_self() { echo "$SELF"; }
   CRON_FILES="$C/crontab $C/cron.d/* $C/root $C/systemd/*.service"
 }

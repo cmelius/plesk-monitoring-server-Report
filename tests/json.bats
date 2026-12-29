@@ -22,7 +22,8 @@ one_run() {
   daily_checks; timeout_alerts; write_report
 }
 json_ok() { python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$1"; }
-jq_py() { python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print($2)" "$1"; }
+# (UTF-8 set explicitly: the script runs with LC_ALL=C, and Python 3.6 of RHEL 8 would then use ASCII)
+jq_py() { PYTHONIOENCODING=utf-8 python3 -c "import json, sys; d = json.load(open(sys.argv[1], encoding='utf-8')); print($2)" "$1"; }
 
 @test "the text report is byte-identical with and without JSON_REPORT" {
   # the same state directory for both runs: the report names it
