@@ -14,7 +14,7 @@ Thanks for helping! This script runs as root on production Plesk servers, so a f
 
 - **Read only.** The script never changes the server: it blocks nothing, stops nothing, deletes nothing outside its own state directory. Findings are reported, the action is the admin's. (The only exception is `--self-update`, started by hand.)
 - **Not only Debian.** It must keep running on other Plesk servers (RHEL family, AlmaLinux, Rocky) and with both `mawk` and `gawk`. No new dependencies; if a tool may be missing, the check says so in a note instead of failing.
-- **Log lines are hostile.** Treat everything from a log, a file name or a DNS answer as untrusted text: never run it, never use it unquoted, check numbers before computing with them.
+- **Log lines are hostile.** Treat everything from a log, a file name or a DNS answer as untrusted text: never run it, never use it unquoted, check numbers before computing with them. Never use such a value as an array key directly inside `(( ))` – write `${arr[$key]}`, not `arr[$key]`: Bash before 5.2 would run a `$(command)` in it. New code that reads logs gets a case in `tests/hostile.bats`.
 - **The text report is an interface.** People and AI assistants read it every day. Don't change existing lines without a reason; new findings get a line in the matching section and, if they need action, an alert.
 - **shellcheck** must report nothing: `shellcheck plesk-server-report.sh`.
 - **Tests**: add or adapt bats tests in `tests/` and run them with both awk variants (the CI does the same):

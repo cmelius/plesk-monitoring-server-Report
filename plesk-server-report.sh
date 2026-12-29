@@ -84,7 +84,7 @@
 # License: MIT. No warranty – read the code before running it as root.
 # =============================================================================
 
-VERSION=1.23.1
+VERSION=1.24.0
 
 set -uo pipefail
 export LC_ALL=C
@@ -213,6 +213,7 @@ IGNORE_CRASHES=""             # space-separated programs (nginx, plesk-panel, ap
 # Daily: kernel modules of rarely used network protocols – any process can load them by opening a
 # socket, and their bugs were the way to root more than once. Loaded → warning, loadable → recommendation
 RARE_MODULES="sctp dccp tipc rds"   # "" = check off
+WARN_NAMED_IPV6=100           # daily: a hint from this many failed IPv6 lookups of BIND per day on, on a server without IPv6 (no alert), 0 = check off
 # Daily: databases (MySQL/MariaDB, PostgreSQL) and the Plesk installer reachable from outside – what
 # listens on which address, and what the firewall rules in the kernel allow (iptables, whoever set them;
 # without any: the Plesk Firewall's rules). A database open to everyone → warning
@@ -256,7 +257,7 @@ SYS_BIN_RE='^(/usr/local/sbin|/usr/local/bin|/usr/sbin|/usr/bin|/sbin|/bin)$'   
 # Check names. Hourly checks analyse the log lines since the previous run, daily checks run once
 # a day and are cached in $STATE_DIR/daily.txt.
 HOURLY_CHECKS="mail webmail system fail2ban web uploads logins panel persistence services backups"
-DAILY_CHECKS="updates kmodules firewall sshusers php certificates https xmlrpc serverdns mailtls domaindns exposed webshell mailauth mailboxes forwarding rclocal"
+DAILY_CHECKS="updates kmodules named firewall sshusers php certificates https xmlrpc serverdns mailtls domaindns exposed webshell mailauth mailboxes forwarding rclocal"
 # The report is ordered by theme, not by check: each theme has the sections of its hourly checks
 # (in this order), then one block with the newest results of its daily checks. The alerts at the
 # top are grouped the same way. "certrenew" is the part of the panel check about Let's Encrypt.
@@ -270,7 +271,7 @@ THEME_ACCESS="logins panel fail2ban persistence firewall sshusers"
 # shellcheck disable=SC2034
 THEME_WEB="web uploads certrenew certificates https xmlrpc domaindns exposed webshell"
 # shellcheck disable=SC2034
-THEME_SYSTEM="system services backups updates kmodules php rclocal"
+THEME_SYSTEM="system services backups updates kmodules named php rclocal"
 
 # =============================================================================
 # Helper functions
@@ -711,6 +712,14 @@ rej_hint() {
   if [[ ${2:-} == name ]]; then echo "$n"; else echo "$h"; fi
 }
 
+# spf_hint DOMAIN DKIM – the receiver's SPF check of the sender domain failed: that is about the DNS
+# record of the domain, not about the reputation of the IP. DOMAIN "-": not named in the reply;
+# DKIM 1: the reply says that DKIM did not pass either
+spf_hint() {
+  local d=$1; [[ $d == - ]] && d="the sender domain"
+  echo "Check the SPF record of $d includes this server's IP; if it does and this happened once, it was most likely a temporary DNS error at the receiver – only act if it repeats.$([[ ${2:-} == 1 ]] && echo " DKIM did not pass either: check the DKIM record of the domain too")"
+}
+
 # mails_attempts MAILS ATTEMPTS [QUEUE-IDS] [WORD] – "1 mail rejected (16 attempts; queue IDs: 4Ab…)":
 # a mail a remote server rejects temporarily is retried for days, each attempt a log line. The queue
 # IDs (up to 20) let the summary count a mail retried over several runs once; "+N more" beyond that
@@ -771,6 +780,13 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
     function watched(d,   i, n, w) { n = split(watch, w, " "); for (i = 1; i <= n; i++) if (d == tolower(w[i]) || d ~ ("\\." tolower(w[i]) "$")) return tolower(w[i]); return "" }
     function qid(s) { if (match(s, /\]: [0-9A-Za-z]+: /)) return substr(s, RSTART+3, RLENGTH-5); return "" }
     function dom(a) { a=tolower(a); sub(/.*@/, "", a); return a }
+    # SPF check failed, from the remote reply (lower case): "spf [example.com] with ip: [192.0.2.1] = did
+    # not pass" (Gmail: 5.7.27, with DKIM failed too 5.7.26). 5.7.27 alone is not enough: RFC 7505 uses it
+    # for a sender domain that takes no mail. spfdom: the domain named there, "-" if there is none
+    function spffail(l) { return (l ~ /spf *\[[^]]*\][^=]*= *did not pass/ || (l ~ /(^|[^0-9.])5\.7\.27([^0-9.]|$)/ && l ~ /spf|gsmtp|google/)) }
+    function spfdom(l,   d) { d = ""
+      if (match(l, /spf *\[[^]]*\]/)) { d = substr(l, RSTART, RLENGTH - 1); sub(/^spf *\[/, "", d); gsub(/ /, "", d) }
+      return (length(d) < 254 && d ~ /^[a-z0-9.-]+\.[a-z0-9-]+$/) ? d : "-" }
     function ipof(s) { if (match(s, /\[[0-9a-fA-F]*[.:][0-9a-fA-F:.]*\]/)) return substr(s, RSTART+1, RLENGTH-2); return "?" }
     # the reports this script mails (REPORT_MAIL_TO) are left out of all mail figures:
     # pickup logs the sender, every later line of that message carries its queue ID
@@ -798,7 +814,11 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
     }
     # Mails injected locally (PHP mail(), sendmail) – uid = Plesk system user
     /postfix\/pickup.*uid=/ { m=$0; sub(/.*uid=/, "", m); sub(/[ ,].*/, "", m); pick[m]++
-                              q=qid($0); if (q != "") pq[q]=1 }
+                              q=qid($0); if (q != "") pq[q]=1
+      # Plesk forwards a mail with an empty sender (a bounce, or spam posing as one) with
+      # MAILER-DAEMON@<domain> as the sender – SRS has nothing to rewrite there. Injected by a system
+      # user (popuser); a customer account (uid from 1000) is a script on a website
+      if (q != "" && m ~ /^[0-9]+$/ && m + 0 < 1000 && index($0, "from=<MAILER-DAEMON@")) nullq[q]=1 }
     # Recipients per envelope sender (all mail, incoming included)
     /postfix\/qmgr.*from=<.*nrcpt=/ {
       f=$0; sub(/.*from=</, "", f); sub(/>.*/, "", f); if (f=="") f="<> (bounce)"
@@ -850,26 +870,31 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
       # Greylisting ("Greylisted", postgrey) is no rejection: every first mail from an unknown
       # server waits a few minutes, then it is accepted – it matched "listed" before.
       if (l ~ /greylist|graylist|grey-list|gray-list|postgrey/) { }
-      else if (l ~ /blacklist|blocklist|block list|blocked|spamhaus|barracuda|spamcop|listed|reputation|poor ip|banned|unsolicited|spam|rate limit|rate-limit|unusual rate|4\.7\.28|5\.7\.26|4\.7\.650|local policy|\[cs0[0-9]\]|\[hm0[0-9]\]|\[hme[0-9]\]|excessive volume|unexpected volume|user complaints|\[ts+[0-9]+\]|dnsbl|policy restrictions|tosa@rx\.t-online|dmarc|spf and dkim/) {
+      else if (l ~ /blacklist|blocklist|block list|blocked|spamhaus|barracuda|spamcop|listed|reputation|poor ip|banned|unsolicited|spam|rate limit|rate-limit|unusual rate|4\.7\.28|5\.7\.26|4\.7\.650|local policy|\[cs0[0-9]\]|\[hm0[0-9]\]|\[hme[0-9]\]|excessive volume|unexpected volume|user complaints|\[ts+[0-9]+\]|dnsbl|policy restrictions|tosa@rx\.t-online|dmarc|spf and dkim/ || spffail(l)) {
         # a forwarded mail (SRS sender): not sent by a customer – counted apart, with an alert only from
         # WARN_FORWARD_REJECT on (forwarded spam still counts against this server IP). Per recipient
         # (the forwarding target; orig_to, if logged, is the forwarding address) and original sender domain
         # Every delivery attempt is a log line: Postfix retries a deferred mail for days, so attempts and
         # mails (distinct queue IDs) are counted apart; the queue IDs go into the report, so the summary
         # can count a mail retried over several runs once
-        q_ = qid($0)
+        q_ = qid($0); sd_ = spffail(l) ? spfdom(l) : ""; lb_ = ""   # lb_: label in the example
+        if (sd_ != "") lb_ = "SPF check" (sd_ == "-" ? "" : " of " sd_) " failed"
+        if (q_ in nullq) lb_ = lb_ (lb_ == "" ? "" : "; ") "forwarded bounce/spam"
+        if (lb_ != "") lb_ = " (" lb_ ")"
         if (q_ in srsq) { fwn++; if (!(q_ in fwseen)) { fwseen[q_] = 1; fwm++ }
           t=$0; sub(/.* to=</, "", t); sub(/>.*/, "", t); o="-"
           if ($0 ~ / orig_to=</) { o=$0; sub(/.* orig_to=</, "", o); sub(/>.*/, "", o) }
           k_ = tolower(o) "\t" tolower(t) "\t" srsq[q_]; fwto[k_]++
           if (!((k_ SUBSEP q_) in fwkq)) { fwkq[k_ SUBSEP q_] = 1; fwtm[k_]++; fwtq[k_] = fwtq[k_] (fwtq[k_] == "" ? "" : " ") q_ }
           if (fwx < 2) { d=$0; e=substr($0, 1, 15); sub(/.* to=<[^@>]*@?/, "", d); sub(/>.*/, "", d); r=$0; sub(/.* status=(deferred|bounced) \(/, "", r)
-            fex[++fwx]=e " " d ": " substr(r, 1, 220) }
+            fex[++fwx]=e " " d lb_ ": " substr(r, 1, 220) }
+          if (sd_ != "") fspf[sd_ "\t" (l ~ /dkim *= *did not pass/ ? 1 : 0)]++
           next }
         # example: time, recipient domain and the remote reply (without the delivery details)
         if (blx < 3) { d=$0
           e=substr($0, 1, 15); sub(/.* to=<[^@>]*@?/, "", d); sub(/>.*/, "", d); r=$0; sub(/.* status=(deferred|bounced) \(/, "", r)
-          bex[++blx]=e " " d ": " substr(r, 1, 220) }
+          bex[++blx]=e " " d lb_ ": " substr(r, 1, 220) }
+        if ((q_ in nullq) && !(q_ in nullx)) { nullx[q_] = 1; nulln++ }
         bl++
         if (q_ == "" || !(q_ in blseen)) { if (q_ != "") { blseen[q_] = 1; blq = blq (blq == "" ? "" : " ") q_ }; blm++ }
         # who rejected: the list or service named in the reply first (its link decides), then the
@@ -889,7 +914,9 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
         else if (l ~ /\[ts+[0-9]+\]|yahoo/)                                  rk = "yahoo"
         else if (l ~ /\[cs0[0-9]\]|\[hm0[0-9]\]|\[hme[0-9]\]|icloud|ht204137/)  rk = "apple"
         else rk = ""
-        if (rk != "") rkn[rk]++
+        # a failed SPF check gets a hint of its own: it is not about the reputation of the IP
+        if (sd_ != "") rspf[sd_ "\t" (l ~ /dkim *= *did not pass/ ? 1 : 0) "\t" (rk == "" ? "-" : rk)]++
+        else if (rk != "") rkn[rk]++
       }
     }
     # SpamAssassin skipped a message because it is larger than the scan limit (Plesk: SA_MAX_MAIL_SIZE)
@@ -986,6 +1013,9 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
       for (k in fwto) printf "FWTO\t%d\t%d\t%s\t%s\n", fwtm[k], fwto[k], fwtq[k], k
       for (i=1; i<=fwx; i++) printf "FWEX\t%s\n", fex[i]
       for (k in rkn) printf "REJBY\t%d\t%s\n", rkn[k], k
+      for (k in rspf) printf "REJSPF\t%d\t%s\n", rspf[k], k
+      for (k in fspf) printf "FWSPF\t%d\t%s\n", fspf[k], k
+      printf "NULLFW\t%d\n", nulln
       if (ownn) printf "OWNF\t%d\t%s\n", ownn, ownx
       else if (bnc) printf "OWNF\t%d\t%s\n", bnc, "a mail to the sender address " self " arrived – probably a later bounce from the receiving server"
     }' "$TMP")
@@ -1003,17 +1033,29 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
   while IFS=$'\t' read -r _ rn rk; do
     [[ -n $rk ]] && rejby+="${rejby:+, }$(rej_hint "$rk" name)"
   done < <(grep '^REJBY' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr)
+  # failed SPF checks: "Gmail (SPF check of example.com)"
+  local rspf=() sd sk nullfw
+  while IFS=$'\t' read -r _ rn sd sk rk; do
+    [[ -n $rk ]] || continue
+    n="SPF check$([[ $sd == - ]] || echo " of $sd")"; [[ $rk == - ]] || n="$(rej_hint "$rk" name) ($n)"
+    rejby+="${rejby:+, }$n"; rspf+=("$n (${rn}×): $(spf_hint "$sd" "$sk")")
+  done < <(grep '^REJSPF' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr -k3)
   (( BLM > 0 && BLM >= WARN_BLOCKLIST )) && alert "Mail: $(mails_attempts "$BLM" "$BL") rejected by remote servers mentioning a blocklist, reputation, spam or rate limit – check the server IP and the examples${rejby:+ (rejected by: $rejby – what to do: see the report)}"
   (( QUEUE > WARN_QUEUE )) && alert "Mail: $QUEUE messages in the queue"
   while IFS=$'\t' read -r _ n ex; do
     [[ -n $n ]] && alert "Mail: the report mail (REPORT_MAIL_TO) could not be delivered ($n×) – check the address: $ex"
   done < <(grep '^OWNF' <<<"$MAILSTATS")
   grep '^BLEX' <<<"$MAILSTATS" | cut -f2- | sed 's/^/  example: /' >>"$BODY"
-  if grep -q '^REJBY' <<<"$MAILSTATS"; then
+  nullfw=$(grep '^NULLFW' <<<"$MAILSTATS" | cut -f2)
+  if (( ${nullfw:-0} > 0 )); then
+    out "  forwarded bounce/spam: $nullfw of these mails had an empty sender (a bounce, or spam posing as one) and was sent on by Plesk with MAILER-DAEMON@<domain> as the sender, usually by a mail forwarding: forwarding to an outside provider (Gmail & co.) passes spam on – the spam filter of the address should act before the mail is forwarded (daily check forwarding)"
+  fi
+  if grep -qE '^(REJBY|REJSPF)' <<<"$MAILSTATS"; then
     out "  What to do, by who rejected (the IP is ${PUBIP:-unknown}):"
     while IFS=$'\t' read -r _ rn rk; do
       out "    $(rej_hint "$rk" name) (${rn}×): $(rej_hint "$rk")"
     done < <(grep '^REJBY' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr)
+    for n in "${rspf[@]}"; do out "    $n"; done
   fi
   # rejections of forwarded mail: not sent by a customer, but forwarded spam still counts against
   # this server's IP – listed per forwarding (address → target, original sender domain)
@@ -1033,6 +1075,9 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
       fwl+="${fwl:+; }${fby:+$fby → }$ft ×$fc (original sender: ${fd:-?})"
     done < <(grep '^FWTO' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr -k3,3nr | head -10)
     grep '^FWEX' <<<"$MAILSTATS" | cut -f2- | sed 's/^/  example (forwarded): /' >>"$BODY"
+    while IFS=$'\t' read -r _ rn sd sk; do
+      [[ -n $sk ]] && out "  SPF check$([[ $sd == - ]] || echo " of $sd") failed (${rn}×): $(spf_hint "$sd" "$sk")"
+    done < <(grep '^FWSPF' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr -k3)
     if (( WARN_FORWARD_REJECT > 0 && fwn >= WARN_FORWARD_REJECT )); then
       alert "Mail: $fwn forwarded mail$( (( fwn == 1 )) || echo s) rejected by other providers$( (( fwa > fwn )) && echo " in $fwa attempts") ($fwl) – forwarded spam counts against this server's IP: set the spam filter of the forwarding address to delete spam or move it with a copy kept (plesk-server-report.sh --only forwarding)"
     fi
@@ -2725,6 +2770,30 @@ check_kmodules() {   # rarely used network protocol modules: loaded (warning) or
   return 0
 }
 
+# BIND on a server without IPv6 still asks name servers over IPv6: every such try fails ("network
+# unreachable resolving …"), fills the log and delays lookups. A hint from WARN_NAMED_IPV6 on, no alert.
+has_ipv6() { ip -6 route get 2001:4860:4860::8888 2>/dev/null | grep -q ' src '; }   # a route to the internet over IPv6
+named_args() { ps -ww -C named -o args= 2>/dev/null; }                              # command line of the running BIND
+check_named() {
+  local a n f=/etc/default/named
+  echo ""
+  a=$(named_args)
+  if [[ -z $a ]]; then echo "DNS server (BIND): not running here"; return 0; fi
+  if [[ " $a " =~ \ -4\  ]]; then echo "DNS server (BIND): uses IPv4 only (-4)"; return 0; fi
+  if has_ipv6; then echo "DNS server (BIND): running, the server has IPv6"; return 0; fi
+  if ! command -v journalctl >/dev/null; then echo "DNS server (BIND): no journal – failed IPv6 lookups not counted"; return 0; fi
+  n=$(T "$CMD_TIMEOUT" journalctl -q -o cat --since "@$(( $(date +%s) - 86400 ))" -u named -u bind9 -u named-chroot 2>/dev/null |
+    grep -cE 'network unreachable resolving .*: [0-9A-Fa-f]*:[0-9A-Fa-f:.]*#53')
+  echo "DNS server (BIND): $n failed lookup(s) over IPv6 in 24 h, the server has no IPv6"
+  if (( n >= WARN_NAMED_IPV6 )); then
+    if [[ -f /etc/sysconfig/named ]]; then f=/etc/sysconfig/named
+    elif [[ ! -f $f && -f /etc/default/bind9 ]]; then f=/etc/default/bind9; fi
+    echo "  Recommendation: let BIND use IPv4 only – add -4 to OPTIONS in $f, then restart it (systemctl restart named)."
+    echo "  Harmless, but it fills the log and delays lookups. A Plesk update can reset the file."
+  fi
+  return 0
+}
+
 # Is there a newer release of this script? One request to the GitHub API, once a day. Info only,
 # no alert: the update is never installed automatically.
 SCRIPT_REPO=cmelius/plesk-monitoring-server-Report
@@ -3997,6 +4066,7 @@ check_enabled() {
     xmlrpc)    (( XMLRPC_CHECK )) ;;
     persistence) (( PERSISTENCE_CHECK )) ;;
     kmodules)  [[ -n ${RARE_MODULES// /} ]] ;;
+    named)     (( WARN_NAMED_IPV6 > 0 )) ;;
     firewall)  (( FIREWALL_CHECK )) ;;
     sshusers)  (( SSHUSERS_CHECK )) ;;
     php)       (( PHP_CHECK )) ;;

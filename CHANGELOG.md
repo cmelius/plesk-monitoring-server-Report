@@ -2,6 +2,16 @@
 
 All notable changes to `plesk-server-report.sh`. The format follows [Keep a Changelog](https://keepachangelog.com/), versions follow [Semantic Versioning](https://semver.org/). Released versions are on the [releases page](https://github.com/cmelius/plesk-monitoring-server-Report/releases); the version of a running script is shown in the first line of every report and with `--version`.
 
+## [1.24.0] – not yet released (on `main`)
+
+### Added
+- **Failed SPF checks have a hint of their own.** Gmail rejected a mail with `5.7.27` ("SPF [example.com] … did not pass") although the SPF record was right, and the report recommended to wait for the IP's reputation to recover. Now it names the domain that was checked – in the example, in the alert (`rejected by: Gmail (SPF check of example.com)`) and in the hint: check that the SPF record includes the server's IP; if it does and this happened once, it was most likely a temporary DNS error at the receiver. When the reply says that DKIM failed too (`5.7.26`), the hint says so. Such rejections now also count when the reply contains none of the other known words.
+- **Forwarded mail with an empty sender is recognised (Plesk).** Plesk forwards bounces, and spam posing as one, with `MAILER-DAEMON@<domain>` as the sender instead of an SRS address, so a rejection looked like a mail of the domain itself. It is now marked `forwarded bounce/spam`, with the hint that the spam filter of the address should act before the mail is forwarded. The numbers and alerts stay as they were.
+- **Daily hint for BIND on a server without IPv6 (SYSTEM).** From `WARN_NAMED_IPV6` (default 100) failed IPv6 lookups in 24 hours on, the report recommends to run BIND with `-4`. No alert; `0` turns the check off.
+
+### Changed
+- Tests: hostile values in the new mail checks, and a test that finds array keys used directly inside `(( ))` in the code – the mistake behind the security fix in 1.23.1.
+
 ## [1.23.1] – 2026-12-29
 
 Security fixes. **Please update, on servers with a Bash older than 5.2 (RHEL 8 and 9 and their derivatives, Ubuntu 22.04, Debian 11 and older: `bash --version`) right away.** Reported privately by [jweiland.net](https://jweiland.net), with a detailed analysis – thank you!

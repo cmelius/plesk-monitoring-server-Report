@@ -48,3 +48,45 @@ setup() {
   [ "$output" = 0 ]                                             # no ESC, no stray control chars
   grep -q 'touch pwned' report.txt                              # the payloads are reported as text
 }
+
+@test "hostile values in SPF rejections and forwarded mails run nothing" {
+  WARN_BLOCKLIST=1
+  { for d in "$P1" "$P2" "$P3" "x.example] $P1 [y" "$P1$TAB$P3.example" "a.example$E[2J"; do
+      i=$(( ${i:-0} + 1 ))
+      echo "Nov 12 10:00:0$i host postfix/pickup[1]: C$i: uid=30 from=<MAILER-DAEMON@$d>"
+      echo "Nov 12 10:00:0$i host postfix/pickup[1]: D$i: uid=$P3 from=<MAILER-DAEMON@$d>"
+      for q in "C$i" "D$i"; do
+        echo "Nov 12 10:00:0$i host postfix/smtp[1]: $q: to=<$P3@gmail.com>, relay=x[192.0.2.26]:25, dsn=5.7.27, status=bounced (host x[192.0.2.26] said: 550-5.7.27 DKIM = did not pass SPF [$d] with ip: [192.0.2.10] = did not pass - gsmtp)"
+      done
+      echo "Nov 12 10:00:0$i host postfix/qmgr[1]: E$i: from=<SRS0=ab12=JI=$d=x@d1.example>, size=1, nrcpt=1 (queue active)"
+      echo "Nov 12 10:00:0$i host postfix/smtp[1]: E$i: to=<$P1@gmail.com>, relay=x[192.0.2.26]:25, dsn=5.7.27, status=bounced (host x[192.0.2.26] said: 550-5.7.27 SPF [$d] with ip: [192.0.2.10] = did not pass - gsmtp)"
+    done; } >spf.log
+  { MAIL_LOG=$PWD/spf.log; check_mail || true; } 2>errors
+  run cat errors; [[ $output != *"syntax error"* && $output != *"bad substitution"* && $output != *"command not found"* ]]
+  run bash -c 'ls pwned* 2>/dev/null'
+  [ -z "$output" ]
+  # a domain that is none never gets into the hints or the alert
+  run grep -E 'SPF check' "$BODY"
+  [[ $output == *"SPF check failed"* ]]
+  ! grep -oE 'SPF check of [^ ]+' "$BODY" | grep -vE '^SPF check of [a-z0-9.-]+\)?$'
+  ! alerts | grep -q 'touch pwned'
+}
+
+# Bash before 5.2 expands an array key inside (( )) a second time: arr[$key] runs a $(command) in
+# the key. ${arr[$key]} is safe. The tests of CI may run with a newer Bash, so look at the code too.
+@test "no array key from a variable directly inside (( ))" {
+  local re='\(\([^)#]*(^|[^{A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\["?\$'
+  grep -qE "$re" <<<'n=$(( n + NOU[$who] ))'          # the pattern finds the mistake …
+  ! grep -qE "$re" <<<'n=$(( n + ${NOU[$who]} ))'     # … and accepts the fix
+  run grep -nE "$re" "$BATS_TEST_DIRNAME/../plesk-server-report.sh"
+  [ -z "$output" ]
+}
+
+@test "array keys with a command stay text: assignment, reading, unset, sum" {
+  local -A a=(); local k n=0
+  for k in "$P1" "$P2" "$P3"; do a[$k]=1; done
+  for k in "${!a[@]}"; do n=$(( n + ${a[$k]:-0} )); a[$k]=$(( ${a[$k]:-0} + 1 )); unset 'a[$k]'; done
+  [ "$n" -eq 3 ]
+  run bash -c 'ls pwned* 2>/dev/null'
+  [ -z "$output" ]
+}

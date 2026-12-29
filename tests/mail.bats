@@ -281,3 +281,73 @@ trusted_setup() {
   mail_trusted app@d1.example 198.51.100.20
   ! mail_trusted app@d1.example 198.51.100.21
 }
+
+# --- failed SPF check at the receiver, and a forwarded mail with an empty sender (Plesk)
+spf_reply='550-5.7.27 Your email has been blocked because the sender is unauthenticated. 550-5.7.27 Gmail requires all senders to authenticate with either SPF or DKIM. 550-5.7.27  Authentication results: 550-5.7.27  SPF [example.de] with ip: [192.0.2.10] = did not pass 550-5.7.27  For instructions, see the help page. a1-2.3 - gsmtp (in reply to end of DATA command)'
+spf_bounce() {   # spf_bounce QUEUE-ID [REPLY]
+  printf '%s\n' "Dec 29 03:12:09 host postfix/smtp[5]: $1: to=<user@gmail.com>, relay=gmail-smtp-in.l.google.com[192.0.2.26]:25, delay=1.2, delays=0.1/0/0.5/0.6, dsn=5.7.27, status=bounced (host gmail-smtp-in.l.google.com[192.0.2.26] said: ${2:-$spf_reply})"
+}
+mail_lines() { cat >"$BATS_TEST_TMPDIR/m.log"; MAIL_LOG="$BATS_TEST_TMPDIR/m.log"; WARN_BLOCKLIST=1; check_mail || true; }
+null_forward() {   # the lines Plesk logs when it forwards a mail with an empty sender; $1 = uid
+  printf '%s\n' \
+    'Dec 29 03:12:05 host psa-pc-remote[1]: AAAA111111: from=<> to=<mobil@example.de>' \
+    'Dec 29 03:12:06 host spamd[2]: spamd: clean message (4.5/5.0) for mobil@example.de:30 in 0.9 seconds, 5120 bytes.' \
+    "Dec 29 03:12:07 host plesk-sendmail[3]: S123: py-limit-out: stderr: INFO:__main__:Envelope sender was changed from 'MAILER-DAEMON' to 'MAILER-DAEMON@example.de'" \
+    "Dec 29 03:12:07 host postfix/pickup[4]: BBBB222222: uid=${1:-30} from=<MAILER-DAEMON@example.de>"
+}
+
+@test "SPF check failed at Gmail: the domain is named, with its own hint instead of the reputation hint" {
+  mail_lines < <(spf_bounce CCCC333333)
+  run report
+  [[ $output == *"  example: Dec 29 03:12:09 gmail.com (SPF check of example.de failed): host gmail-smtp-in"* ]]
+  [[ $output == *"    Gmail (SPF check of example.de) (1×): Check the SPF record of example.de includes this server's IP; if it does and this happened once, it was most likely a temporary DNS error at the receiver – only act if it repeats."* ]]
+  [[ $output != *"no removal form"* ]]
+  [[ $output != *"forwarded bounce/spam"* ]]
+  [[ $output != *"DKIM did not pass either"* ]]
+  run alerts
+  [[ $output == *"Mail: 1 mail rejected by remote servers"*"(rejected by: Gmail (SPF check of example.de) – what to do: see the report)"* ]]
+}
+
+@test "SPF check failed: recognized without the word blocked, with DKIM, and without a usable domain" {
+  mail_lines < <(spf_bounce CCCC000001 '550-5.7.27 Authentication results: 550-5.7.27  SPF [one.example] with ip: [192.0.2.10] = did not pass - gsmtp'
+    spf_bounce CCCC000002 '550-5.7.26 DKIM = did not pass 550-5.7.26 SPF [two.example] with ip: [192.0.2.10] = did not pass - gsmtp'
+    spf_bounce CCCC000003 '550-5.7.27 SPF [$(id)] with ip: [192.0.2.10] = did not pass - gsmtp')
+  run report
+  [[ $output == *"mentioning blocklist/reputation/spam/rate limit: 3 mails"* ]]
+  [[ $output == *"Gmail (SPF check of one.example) (1×): Check the SPF record of one.example"* ]]
+  [[ $output == *"Gmail (SPF check of two.example) (1×): "*"only act if it repeats. DKIM did not pass either"* ]]
+  [[ $output == *"Gmail (SPF check) (1×): Check the SPF record of the sender domain includes"* ]]
+}
+
+@test "5.7.27 without SPF (RFC 7505: the sender domain takes no mail) is no SPF rejection" {
+  mail_lines < <(spf_bounce CCCC000004 '550 5.7.27 Sender address has null MX' | sed 's/gmail-smtp-in.l.google.com/mx.example.net/g')
+  run report
+  [[ $output == *"mentioning blocklist/reputation/spam/rate limit: 0"* ]]
+  [[ $output != *"SPF check"* ]]
+}
+
+@test "forwarded mail with an empty sender: marked as forwarded bounce/spam, without the address" {
+  mail_lines < <(null_forward; spf_bounce BBBB222222)
+  run report
+  [[ $output == *"gmail.com (SPF check of example.de failed; forwarded bounce/spam): host"* ]]
+  [[ $output == *"  forwarded bounce/spam: 1 of these mails had an empty sender"*"should act before the mail is forwarded"* ]]
+  [[ $output == *"mentioning blocklist/reputation/spam/rate limit: 1 mail"* ]]
+  [[ $output != *"mobil@example.de"* ]]
+  [[ $output != *"user@gmail.com"* ]]
+}
+
+@test "the same sender from a website's script is no forwarded mail" {
+  mail_lines < <(null_forward 10001; spf_bounce BBBB222222)
+  run report
+  [[ $output == *"SPF check of example.de failed): host"* ]]
+  [[ $output != *"forwarded bounce/spam"* ]]
+}
+
+@test "SPF check failed for a mail forwarded with SRS: hint below the forwarded mails" {
+  mail_lines < <(echo 'Dec 29 03:12:08 host postfix/qmgr[1]: DDDD444444: from=<SRS0=ab12=JI=orig.example=x@example.de>, size=9000, nrcpt=1 (queue active)'
+    spf_bounce DDDD444444)
+  run report
+  [[ $output == *"  example (forwarded): Dec 29 03:12:09 gmail.com (SPF check of example.de failed): host"* ]]
+  [[ $output == *"  SPF check of example.de failed (1×): Check the SPF record of example.de"* ]]
+  [ -z "$(alerts | grep 'rejected by remote')" ]
+}
