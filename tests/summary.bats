@@ -59,7 +59,7 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   done
   write_summary "$BATS_TEST_TMPDIR/summary3.txt" || true
   run cat "$BATS_TEST_TMPDIR/summary3.txt"
-  [[ $output == *"Rejections of forwarded mail: 4 mails (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)"* ]]
+  [[ $output == *"Rejections of forwarded mail: 4 mails (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server's IP)"* ]]
   [[ $output == *"  mobil@example.com → user@gmail.com: 4 mails rejected (original sender: spam.example)"* ]]
   [[ $output == *"  example, forwarded (2026-11-13 "*"): Nov 19 15:28:39 gmail.com: "*"unusual rate"* ]]
   [[ $output == *"Rejections mentioning blocklist/reputation/spam/rate limit: 1"* ]]
@@ -85,4 +85,22 @@ section() { sed -n "/^== $1/,/^\$/p" "$2"; }
   write_summary "$BATS_TEST_TMPDIR/summary2.txt" || true
   run grep -F "50.5 %  sweet-energy_x1 (example.com +1 more) (2026-11-13 04:05 UTC)" "$BATS_TEST_TMPDIR/summary2.txt"
   [ "$status" -eq 0 ]
+}
+
+@test "mail logins from datacenters and login names that don't exist: summed over the runs, hostile names stay text" {
+  local f p='$(touch pwned)@d1.example' i=0
+  cd "$BATS_TEST_TMPDIR"; rm -f "$OUT_DIR"/report-*.txt
+  for f in 0100 0300; do
+    i=$(( i + 1 ))
+    printf '%s\n' "Server report host – 2026-11-13 ${f:0:2}:${f:2:2} UTC – plesk-server-report v1.24.0" 'STATUS: OK' '' \
+      '== MAIL: senders & logins ==' 'Mail logins from datacenters inside ALLOWED_COUNTRIES (info: x):' \
+      "       $i  $p  from 192.0.2.120 (DE, Example Cloud Ltd [datacenter])  – IMAP/POP3" '' \
+      '== MAIL: failed logins ==' 'Failed mail logins: SMTP 1 | IMAP/POP3 0 – top IPs:' \
+      "  Login names that don't exist: $(( i * 10 )) ($(( i * 15 )) attempts) – guessed by attackers" >"$OUT_DIR/report-20261113-$f.txt"
+  done
+  write_summary "$BATS_TEST_TMPDIR/s.txt" || true
+  run cat "$BATS_TEST_TMPDIR/s.txt"
+  [[ $output == *"       3  $p  from 192.0.2.120 (DE, Example Cloud Ltd [datacenter])  – IMAP/POP3"* ]]
+  [[ $output == *"Login names that don't exist: 45 attempts in total, most names in one run: 20 (2026-11-13 03:00 UTC)"* ]]
+  [ ! -e pwned ]
 }

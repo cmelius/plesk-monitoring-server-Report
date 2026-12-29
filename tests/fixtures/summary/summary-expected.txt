@@ -52,7 +52,7 @@ Outgoing deliveries per receiving mail server (provider or MX host; total sent /
 Watched recipient domain datev.de: 0 sent, 0 deferred, 0 bounced
 Full mailboxes (rejected delivery attempts in total, first – last):
       25  info@d37.example  2026-11-12 11:01 UTC – 2026-11-12 11:01 UTC
-Spam filter: 12 mail(s) not scanned, larger than the size limit (limit 3.0 MB = 3145728 bytes)
+Spam filter: 12 mail(s) not scanned – larger than the size limit (limit 3.0 MB = 3145728 bytes)
 DNS blocklists for the server IP: not listed in any run
 
 == MAIL: senders & logins (totals) ==
@@ -96,7 +96,7 @@ Authenticated mailboxes (mails in total; every client IP seen):
        1  user10@d35.example
           198.18.2.87 (DE, BITel Gesellschaft fuer Telekommunikatio) ×1
 
-IMAP/POP3 logins from outside the allowed countries (time; logins, mailbox, IP):
+IMAP/POP3 logins from outside ALLOWED_COUNTRIES (time; logins, mailbox, IP):
   2026-11-12 08:05 UTC  2  user8@d33.example  from 198.18.1.214 (IE, Microsoft Corporation [datacenter])  – 2 KB of mail read
   2026-11-12 10:05 UTC  2  user8@d33.example  from 198.18.1.214 (IE, Microsoft Corporation [datacenter])  – 3 KB of mail read
   2026-11-12 11:01 UTC  3  user19@d11.example  from 198.18.1.242 (AR, ETERNET S.R.L.)  – 6 KB of mail read
@@ -118,6 +118,10 @@ IMAP/POP3 logins from outside the allowed countries (time; logins, mailbox, IP):
   2026-11-13 04:05 UTC  2  user7@d5.example  from 198.18.1.243 (FR, Microsoft Corporation [datacenter])  – 15 KB of mail read
   2026-11-13 06:05 UTC  3  user19@d11.example  from 198.18.1.242 (AR, ETERNET S.R.L.)  – 49 KB of mail read
   2026-11-13 06:05 UTC  2  user7@d5.example  from 198.18.1.243 (FR, Microsoft Corporation [datacenter])  – 22 KB of mail read
+
+Mail logins from datacenters inside ALLOWED_COUNTRIES (in total; info: mail apps fetching through their servers, VPNs – or a password used from a rented server):
+      13  user8@d33.example  from 198.18.1.118 (AT, Microsoft Corporation [datacenter])  – IMAP/POP3
+       9  user7@d5.example  from 198.18.1.117 (DE, Microsoft Corporation [datacenter])  – IMAP/POP3
 
 Mailboxes sending with a foreign sender domain (login ≠ from):
 
@@ -152,8 +156,9 @@ Most attacked mailboxes (failed SMTP/IMAP/POP3 logins, total):
       53  info@d14.example
       37  user8@d33.example
       31  info@d34.example
+  Login names that don't exist: 773 attempts in total, most names in one run: 100 (2026-11-12 10:05 UTC) – guessed by attackers, or a device of a deleted mailbox
 
-== MAIL: webmail (Roundcube) ==
+== MAIL: webmail (Roundcube, totals) ==
 Mails sent (time; mails, recipients, IPs):
   2026-11-12 13:03 UTC  1      1 rcpt   1 IPs  user62@d34.example
   2026-11-12 13:03 UTC      198.18.0.26 (DE, Deutsche Telekom AG) ×1

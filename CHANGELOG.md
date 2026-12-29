@@ -12,7 +12,11 @@ All notable changes to `plesk-server-report.sh`. The format follows [Keep a Chan
 ### Fixed
 - **`--self-update --edge` right after a release** called the script on `main` a development version and warned "NOT A RELEASE", although it was the released file. It now compares the two and says `main is the release 1.23.1`.
 
+- **`summary.txt` left out two things the single reports have:** mail logins from datacenters inside `ALLOWED_COUNTRIES` (now summed per mailbox and IP), and how many login attempts used names that don't exist.
+- **"Top senders" in the single report** now says, like the summary, that incoming mail is included – the list is not what your server sent.
+
 ### Changed
+- Report and summary use the same wording: forwarded mail that was rejected, mails above the spam filter's size limit, IMAP/POP3 logins from outside `ALLOWED_COUNTRIES`; the webmail section of the summary is marked as totals like the others. If a script of yours searches these lines, check it.
 - Tests: hostile values in the new mail checks, and a test that finds array keys used directly inside `(( ))` in the code – the mistake behind the security fix in 1.23.1.
 
 ## [1.23.1] – 2026-12-29

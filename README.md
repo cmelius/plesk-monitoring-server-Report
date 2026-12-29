@@ -208,7 +208,7 @@ Spam filter: blocklist lookups answered (412 mail(s) scanned)
 DNS blocklists for 203.0.113.10 (all queried via 127.0.0.1): zen.spamhaus.org:clean bl.spamcop.net:clean psbl.surriel.com:clean
 
 == MAIL: senders & logins ==
-Top senders (total recipients):
+Top senders (total recipients; incoming mail included):
      700  support@bank-secure.example
       12  office@agency.example
        6  <> (bounce)
@@ -226,6 +226,8 @@ IMAP/POP3 logins (logins, mailbox, IP) from outside ALLOWED_COUNTRIES:
       14  info@shop.example  from 192.0.2.15 (BR, Example Cloud Ltd [datacenter])  – 48.3 MB of mail read  – first login from BR
        6  jane@lawfirm.example  from 198.51.100.90 (ES, Example Movil S.A.)  – 312 KB of mail read
   (86 logins of 23 mailboxes from 31 IPs checked)
+Mail logins from datacenters inside ALLOWED_COUNTRIES (info: mail apps fetching through their servers, VPNs – or a password used from a rented server):
+       2  office@agency.example  from 192.0.2.120 (DE, Example Cloud Ltd [datacenter])  – IMAP/POP3
 
 Mailboxes sending with a foreign sender domain (login ≠ from):
      140  info@shop.example – e.g. support@bank-secure.example
@@ -529,7 +531,7 @@ Rejections mentioning blocklist/reputation/spam/rate limit: 10 mails (62 attempt
   example (2026-10-26 10:05 UTC): Oct 26 09:12:09 gmail.com (SPF check of lawfirm.example failed; forwarded bounce/spam): host gmail-smtp-in.l.google.com[192.0.2.26] said: 550-5.7.27 Your email has been blocked because the sender is unauthenticated. …
   example (2026-10-26 10:05 UTC): Oct 26 09:41:12 gmail.com: host gmail-smtp-in.l.google.com[192.0.2.26] said: 421-4.7.28 [203.0.113.10] Gmail has detected an unusual rate of unsolicited mail …
   example (2026-10-26 10:05 UTC): Oct 26 09:44:03 outlook.com: host outlook-com.olc.protection.outlook.com[192.0.2.40] said: 451 4.7.650 The mail server [203.0.113.10] has been temporarily rate limited …
-Rejections of forwarded mail: 2 mails (7 attempts) (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)
+Rejections of forwarded mail: 2 mails (7 attempts) (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server's IP)
   mobil@lawfirm.example → jane.doe@gmail.com: 2 mails rejected (7 attempts) (original sender: spam-sender.example)
   example, forwarded (2026-10-26 08:05 UTC): Oct 26 08:12:40 gmail.com: host gmail-smtp-in.l.google.com[192.0.2.26] said: 421-4.7.28 Gmail has detected an unusual rate of mail originating from your DKIM …
 Outgoing deliveries per receiving mail server (provider or MX host; total sent / deferred attempts (mails) / bounced):
@@ -542,10 +544,16 @@ Outgoing deliveries per receiving mail server (provider or MX host; total sent /
 Watched recipient domain invoices.example.com: 21 sent, 0 deferred, 0 bounced
 Full mailboxes (rejected delivery attempts in total, first – last):
        7  info@salon.example  2026-10-25 23:05 UTC – 2026-10-26 07:05 UTC
-Spam filter: all mails scanned (limit 3.0 MB = 3145728 bytes)
+Spam filter: all mails scanned – none above the size limit (limit 3.0 MB = 3145728 bytes)
 DNS blocklists for the server IP: not listed in any run
 
 == MAIL: senders & logins (totals) ==
+Top senders (total recipients; incoming mail included):
+     815  support@bank-secure.example
+      96  office@agency.example
+      41  newsletter@shop.example
+  …
+
 Authenticated mailboxes (mails in total; every client IP seen):
      163  info@shop.example
           198.51.100.4 (DE, Example Telekom AG) ×3
@@ -554,10 +562,13 @@ Authenticated mailboxes (mails in total; every client IP seen):
       87  office@agency.example
           198.51.100.20 (DE, Example Telekom AG) ×87
 
-IMAP/POP3 logins from outside the allowed countries (time; logins, mailbox, IP):
+IMAP/POP3 logins from outside ALLOWED_COUNTRIES (time; logins, mailbox, IP):
   2026-10-26 09:05 UTC  9  info@shop.example  from 192.0.2.15 (BR, Example Cloud Ltd [datacenter])  – 48.3 MB of mail read  – first login from BR
   2026-10-26 10:05 UTC  14  info@shop.example  from 192.0.2.15 (BR, Example Cloud Ltd [datacenter])  – 2.1 MB of mail read
   …
+
+Mail logins from datacenters inside ALLOWED_COUNTRIES (in total; info: mail apps fetching through their servers, VPNs – or a password used from a rented server):
+      17  office@agency.example  from 192.0.2.120 (DE, Example Cloud Ltd [datacenter])  – IMAP/POP3
 
 Mailboxes sending with a foreign sender domain (login ≠ from):
   2026-10-26 09:05 UTC  23  info@shop.example – e.g. support@bank-secure.example
@@ -565,6 +576,14 @@ Mailboxes sending with a foreign sender domain (login ≠ from):
 
 == MAIL: failed logins (totals) ==
 Failed mail logins: SMTP 1312 | IMAP/POP3 41 in total, most in one run: 118 (2026-10-26 03:05 UTC)
+…
+  Login names that don't exist: 214 attempts in total, most names in one run: 37 (2026-10-26 03:05 UTC) – guessed by attackers, or a device of a deleted mailbox
+
+== MAIL: webmail (Roundcube, totals) ==
+Mails sent (time; mails, recipients, IPs):
+  2026-10-26 10:05 UTC  4      5 rcpt   1 IPs  office@agency.example
+  …
+Failed webmail logins: 96 in total
 …
 
 == MAIL – daily checks (as of 2026-10-26 01:05 UTC) ==
@@ -1133,7 +1152,7 @@ Every run uploads three kinds of files:
 | `report-YYYYMMDD-HHMM.txt` | the full report of one run (time in the server's time zone, usually UTC) |
 | `latest.txt` | a copy of the newest report |
 | `report-YYYYMMDD-HHMM.json`, `latest.json`, `summary.json` | only with `JSON_REPORT=1`: the same run and the same summary as JSON, see [JSON report](#json-report-optional-json_report1) |
-| `summary.txt` | all reports of the last 24 hours condensed into one file, in the same themes as the reports: every run with its status (gaps are easy to spot), every alert with how often and when it was seen (grouped by theme, the critical ones first), mail and web totals, deliveries per provider, failed panel logins, fail2ban per jail, failed certificate renewals, peaks of load and RAM, the backup status of the newest report, every line of the sections that are normally empty (successful logins, changes of SSH keys, accounts, cron jobs and ports, suspicious processes, IMAP/POP3 logins from other countries, new PHP files in uploads, login ≠ from, webmail, WordPress attacks, traffic peaks, files served with 200) – and the newest results of the daily checks of each theme |
+| `summary.txt` | all reports of the last 24 hours condensed into one file, in the same themes as the reports: every run with its status (gaps are easy to spot), every alert with how often and when it was seen (grouped by theme, the critical ones first), mail and web totals, deliveries per provider, failed panel logins, fail2ban per jail, failed certificate renewals, peaks of load and RAM, the backup status of the newest report, every line of the sections that are normally empty (successful logins, changes of SSH keys, accounts, cron jobs and ports, suspicious processes, IMAP/POP3 logins from other countries, mail logins from datacenters, new PHP files in uploads, login ≠ from, webmail, WordPress attacks, traffic peaks, files served with 200) – and the newest results of the daily checks of each theme |
 
 - **Yourself:** open `latest.txt`. The first lines tell you everything: `STATUS: OK` or `STATUS: WARNING (n)` followed by the alerts (` ! `), grouped by theme (`MAIL (2):`, `ACCESS (1):` …), and, if any, notes about missing data (` i `, e.g. a log file that was not found – the figures of that section are then 0, not "all clear"). `summary.txt` shows what happened during the day.
 - **With an AI assistant (this is how the author uses it, with Claude):** connect an assistant that supports your storage (e.g. a Google Drive or OneDrive connector) **to the dedicated account** and let it review the day every morning as a scheduled task. Reading only `summary.txt` instead of every single report keeps the review fast and cheap (one file instead of 24), without losing anything: the summary is built from the reports, keeps every alert and has the newest daily checks. Tell the assistant what is normal on your server (known broken sites, mail-only domains, …) so it only reports real changes. Example prompt:

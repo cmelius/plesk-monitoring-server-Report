@@ -1155,7 +1155,7 @@ check_mail() {   # delivery, senders, mailboxes, login ≠ from, scripts, failed
   fi
 
   section "MAIL: senders & logins"
-  out "Top senders (total recipients):"
+  out "Top senders (total recipients; incoming mail included):"
   grep '^RCPT' <<<"$MAILSTATS" | sort -t$'\t' -k2,2nr | head -10 |
     awk -F'\t' '{printf "  %6d  %s\n", $2, $3}' >>"$BODY"
   # alert only on mail sent FROM this server (login or script) – the list above also
@@ -4605,6 +4605,8 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
       if ($0 ~ /^Most attacked mailboxes \(failed SMTP/) { sub_ = "fusr"; next }
       if ($0 ~ /^Failed logins from IPs with earlier/) { sub_ = "oldpw"; next }
       if ($0 ~ /^Mail logins from datacenters/) { sub_ = "dc"; next }
+      if ($0 ~ /^  Login names that don.t exist: [0-9]+ \([0-9]+ attempts\)/) {   # different names per run: only the attempts add up
+        split($0, x, /[^0-9]+/); noa += x[3]; if (x[2] + 0 > nom) { nom = x[2] + 0; nomt = tm }; next }
       if ($0 ~ /^Webmail \(Roundcube\)/) { sub_ = "wsend"; next }
       if ($0 ~ /^Failed webmail logins:/) { n = split($0, x, /[^0-9]+/); wf += x[2]; sub_ = "wfip"; next }
       if ($0 ~ /^Most attacked mailboxes \(failed webmail/) { sub_ = "wfusr"; next }
@@ -4624,6 +4626,7 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
       if (sub_ == "script" && $0 ~ /^ +[0-9]+ +uid /) { l = $0; sub(/^ +[0-9]+ +/, "", l); sc[l] += $1; next }
       if (sub_ == "top" && $0 ~ /^ +[0-9]+  /) { l = $0; sub(/^ +[0-9]+  /, "", l); ts[l] += $1; next }
       if (sub_ == "fip" && $0 ~ /^ +[0-9]+  /) { l = $0; sub(/^ +[0-9]+  /, "", l); fi[l] += $1; next }
+      if (sub_ == "dc" && $0 ~ /^ +[0-9]+  .* from /) { l = $0; sub(/^ +[0-9]+  /, "", l); dcl[l] += $1; next }
       if (sub_ == "fusr" && $0 ~ /^ +[0-9]+ /) { fu[tolower($2)] += $1; next }
       if (sub_ == "wsend" && $0 ~ / rcpt /) { l = $0; sub(/^ +/, "", l); print "WSEND\t" tm "\t" t(l); next }
       if (sub_ == "wsend" && $0 ~ /^          [^ ]/) { l = $0; sub(/^ +/, "", l); print "WSEND\t" tm "\t    " t(l); next }
@@ -4731,6 +4734,8 @@ summary_records() {   # summary_records FILE… – one tab-separated record per
       for (p in ps) printf "PROVTOT\t%d\t%d\t%d\t%d\t%s\n", ps[p] + pd[p] + pb[p], ps[p], pd[p], pb[p], p
       for (w in ws) printf "WATCHTOT\t%d\t%d\t%d\t%s\n", ws[w], wd[w], wb[w], w
       printf "FAILTOT\t%d\t%d\t%d\t%s\t%d\n", fs_, fd, fm, fmt, wf
+      if (nom) printf "NOUTOT\t%d\t%d\t%s\n", noa, nom, nomt
+      for (l in dcl) print "DCLOGIN\t" dcl[l] "\t" t(l)
       for (u in au) print "AUTH\t" au[u] "\t" u
       for (i = 1; i <= naio; i++) { split(aio[i], kk, SUBSEP); print "AUTHIP\t" kk[1] "\t" aip[aio[i]] "\t" t(kk[2]) }
       for (u in amore) print "AUTHMORE\t" u
@@ -4805,7 +4810,7 @@ write_summary() {   # write_summary OUTFILE – from the local reports of the la
     rec MAILTOT | awk -F'\t' '{m = $6 + 0; a = $7 + 0
       printf "Delivered: %d | deferred: %d | bounced: %d | highest queue: %d%s\nRejections mentioning blocklist/reputation/spam/rate limit: %s\n", $1, $2, $3, $4, ($5 != "" ? " (" $5 ")" : ""), (m == 0 ? "0" : m " mail" (m == 1 ? "" : "s") (a > m ? " (" a " attempts)" : ""))}'
     rec BLX | awk -F'\t' '{printf "  example (%s): %s\n", $1, $2}'
-    rec FWTOT | awk -F'\t' '{m = $1 + 0; a = $2 + 0; printf "Rejections of forwarded mail: %s (forwarding here, sender rewritten with SRS – not sent by a customer, but counts against this server IP)\n", m " mail" (m == 1 ? "" : "s") (a > m ? " (" a " attempts)" : "")}'
+    rec FWTOT | awk -F'\t' -v apo="'" '{m = $1 + 0; a = $2 + 0; printf "Rejections of forwarded mail: %s (forwarding here, sender rewritten with SRS – not sent by a customer, but forwarded spam still counts against this server%ss IP)\n", m " mail" (m == 1 ? "" : "s") (a > m ? " (" a " attempts)" : ""), apo}'
     rec FWB | sort -t$'\t' -k1,1nr -k2,2nr | head -5 | awk -F'\t' '{k = $3; o = k; m = $1 + 0; a = $2 + 0; sub(/ \(original sender: .*/, "", k); sub(/.* \(original sender: /, "(original sender: ", o)
       printf "  %s: %d mail%s rejected%s %s\n", k, m, (m == 1 ? "" : "s"), (a > m ? " (" a " attempts)" : ""), o}'
     rec FWX | awk -F'\t' '{printf "  example, forwarded (%s): %s\n", $1, $2}'
@@ -4828,8 +4833,8 @@ write_summary() {   # write_summary OUTFILE – from the local reports of the la
     rec DSNO | awk -F'\t' '{ n += $2; if (f == "") f = $1; l = $1 }
       END { if (n > 0) printf "Delivery confirmations (DSN) sent to other servers: %d in total (%s – %s)\n", n, f, l }'
     rec SKIPTOT | awk -F'\t' '{ lim = ($2 != "" ? sprintf("limit %.1f MB = %s bytes", $2/1048576, $2) : "") }
-      $1 > 0 {printf "Spam filter: %d mail(s) not scanned, larger than the size limit%s\n", $1, (lim != "" ? " (" lim ")" : "")}
-      $1 == 0 {printf "Spam filter: all mails scanned%s\n", (lim != "" ? " (" lim ")" : "")}'
+      $1 > 0 {printf "Spam filter: %d mail(s) not scanned – larger than the size limit%s\n", $1, (lim != "" ? " (" lim ")" : "")}
+      $1 == 0 {printf "Spam filter: all mails scanned – none above the size limit%s\n", (lim != "" ? " (" lim ")" : "")}'
     if [[ -n $(rec BL) ]]; then echo "Server IP LISTED on a DNS blocklist:"; rec BL | awk -F'\t' '{printf "  %s  %s\n", $1, $2}'
     else echo "DNS blocklists for the server IP: not listed in any run"; fi
     echo ""; echo "== MAIL: senders & logins (totals) =="
@@ -4842,8 +4847,12 @@ write_summary() {   # write_summary OUTFILE – from the local reports of the la
         awk -F'\t' '{ s = s (s == "" ? "" : ", ") $2 " ×" $1; n++ } n == 6 { exit } END { if (s != "") print "          " s }'
       rec AUTHMORE | grep -qxF "$u" && echo "          (more IPs in single runs – see the reports)"
     done
-    echo ""; echo "IMAP/POP3 logins from outside the allowed countries (time; logins, mailbox, IP):"
+    echo ""; echo "IMAP/POP3 logins from outside ALLOWED_COUNTRIES (time; logins, mailbox, IP):"
     rec IMAPF | awk -F'\t' '{printf "  %s  %s\n", $1, $2}'
+    if [[ -n $(rec DCLOGIN) ]]; then
+      echo ""; echo "Mail logins from datacenters inside ALLOWED_COUNTRIES (in total; info: mail apps fetching through their servers, VPNs – or a password used from a rented server):"
+      rec DCLOGIN | sort -t$'\t' -k1,1nr -k2,2 | head -10 | awk -F'\t' '{printf "  %6d  %s\n", $1, $2}'
+    fi
     echo ""; echo "Mailboxes sending with a foreign sender domain (login ≠ from):"
     rec MISM | awk -F'\t' '{printf "  %s  %s\n", $1, $2}'
     echo ""; echo "Mails sent by scripts (total per system user):"
@@ -4854,7 +4863,8 @@ write_summary() {   # write_summary OUTFILE – from the local reports of the la
     rec FIP | sort -t$'\t' -k1,1nr | head -10 | awk -F'\t' '{printf "  %6d  %s\n", $1, $2}'
     echo "Most attacked mailboxes (failed SMTP/IMAP/POP3 logins, total):"
     rec FUSR | sort -t$'\t' -k1,1nr | head -8 | awk -F'\t' '{printf "  %6d  %s\n", $1, $2}'
-    echo ""; echo "== MAIL: webmail (Roundcube) =="
+    rec NOUTOT | awk -F'\t' '{printf "  Login names that don%st exist: %d attempts in total, most names in one run: %d (%s) – guessed by attackers, or a device of a deleted mailbox\n", apo, $1, $2, $3}' apo="'"
+    echo ""; echo "== MAIL: webmail (Roundcube, totals) =="
     echo "Mails sent (time; mails, recipients, IPs):"
     rec WSEND | awk -F'\t' '{printf "  %s  %s\n", $1, $2}'
     rec FAILTOT | awk -F'\t' '{printf "Failed webmail logins: %d in total\n", $5}'
