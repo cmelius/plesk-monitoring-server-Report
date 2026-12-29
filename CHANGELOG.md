@@ -9,6 +9,9 @@ All notable changes to `plesk-server-report.sh`. The format follows [Keep a Chan
 - **Forwarded mail with an empty sender is recognised (Plesk).** Plesk forwards bounces, and spam posing as one, with `MAILER-DAEMON@<domain>` as the sender instead of an SRS address, so a rejection looked like a mail of the domain itself. It is now marked `forwarded bounce/spam`, with the hint that the spam filter of the address should act before the mail is forwarded. The numbers and alerts stay as they were.
 - **Daily hint for BIND on a server without IPv6 (SYSTEM).** From `WARN_NAMED_IPV6` (default 100) failed IPv6 lookups in 24 hours on, the report recommends to run BIND with `-4`. No alert; `0` turns the check off.
 
+### Fixed
+- **`--self-update --edge` right after a release** called the script on `main` a development version and warned "NOT A RELEASE", although it was the released file. It now compares the two and says `main is the release 1.23.1`.
+
 ### Changed
 - Tests: hostile values in the new mail checks, and a test that finds array keys used directly inside `(( ))` in the code – the mistake behind the security fix in 1.23.1.
 

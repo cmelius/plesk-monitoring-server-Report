@@ -5482,7 +5482,7 @@ su_dev_changes() {
 # commit on main. Only when GitHub's tests of that commit passed, and only within the installed
 # major version. Same test, question, lock and kept copy as an update to a release.
 su_edge() {
-  local self=$1 dir=$2 sha checks total ok v raw
+  local self=$1 dir=$2 sha checks total ok v raw rel=0 what="development version"
   sha=$(su_api "commits/main" | sed -n 's/^  "sha": "\([0-9a-f]\{40\}\)".*/\1/p' | head -1)
   [[ -n $sha ]] || { su_fail "no answer from GitHub about the newest commit on main"; return 1; }
   # the tests of that commit (GitHub Actions): all finished, none failed
@@ -5509,13 +5509,24 @@ su_edge() {
   if cmp -s "$SU_WORK" "$self"; then
     rm -f "$SU_WORK"; echo "your copy is the same as the version on main (newest commit ${sha:0:7}, version $v)"; return 0
   fi
-  echo "development version on main: commit ${sha:0:7}, version $v (installed: $VERSION) – tests passed"
-  echo "NOT A RELEASE: it may change again before the release. --self-update without --edge goes back to"
-  echo "releases (the next release replaces it); --self-update --rollback brings back your copy."
+  # right after a release the script on main is the released one: compare it with the release's file
+  # (the version number alone isn't enough – main can be ahead of the release with the same number)
+  if [[ $(latest_release_in_major "${VERSION%%.*}") == "$v" ]] &&
+     su_fetch "https://raw.githubusercontent.com/$SCRIPT_REPO/v$v/plesk-server-report.sh" "$SU_WORK.changes" 2>/dev/null &&
+     cmp -s "$SU_WORK" "$SU_WORK.changes"; then rel=1; what="release"; fi
+  rm -f "$SU_WORK.changes"
+  if (( rel )); then
+    echo "main is the release $v (commit ${sha:0:7}, installed: $VERSION) – tests passed"
+    echo "--self-update without --edge installs the same file; --self-update --rollback brings back your copy."
+  else
+    echo "development version on main: commit ${sha:0:7}, version $v (installed: $VERSION) – tests passed"
+    echo "NOT A RELEASE: it may change again before the release. --self-update without --edge goes back to"
+    echo "releases (the next release replaces it); --self-update --rollback brings back your copy."
+  fi
   su_fetch "$raw/CHANGELOG.md" "$SU_WORK.changes" 2>/dev/null
   su_dev_changes "$self" "$v" "$SU_WORK.changes" "$sha" "main"
   rm -f "$SU_WORK.changes"
-  su_ask "Install the development version $v (commit ${sha:0:7}) now?" || { rm -f "$SU_WORK"; echo "nothing changed"; return 0; }
+  su_ask "Install the $what $v (commit ${sha:0:7}) now?" || { rm -f "$SU_WORK"; echo "nothing changed"; return 0; }
   su_lock || return 1
   su_move_old
   # the kept copy is not executable (chmod 600) – it is only there for --rollback
@@ -5525,7 +5536,7 @@ su_edge() {
   fi
   su_prune
   exec 9>&-                            # release the lock
-  echo "installed the development version $v (commit ${sha:0:7}). The previous copy ($VERSION) is kept in $SU_KEPT (--self-update --rollback goes back)."
+  echo "installed the $what $v (commit ${sha:0:7}). The previous copy ($VERSION) is kept in $SU_KEPT (--self-update --rollback goes back)."
   echo "Test it with your configuration: $self --only services"
 }
 self_update_1x() {

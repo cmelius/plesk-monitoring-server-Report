@@ -1174,7 +1174,7 @@ It looks for the newest **1.x** release, downloads its script from GitHub, check
 /usr/local/sbin/plesk-server-report.sh --self-update --edge
 ```
 
-It installs the script of the newest commit on `main` – **not a release**: it may still change before the release, and it is what the author runs on his own server first. It is only installed when GitHub's tests of that commit (syntax, shellcheck, the bats tests with mawk and gawk) passed, and only within your major version (1.x stays 1.x). Everything else works as above: the file is downloaded from that commit (not from the moving branch), checked, the commits since your copy are listed, you are asked, and your previous copy is kept for `--self-update --rollback`. To go back to releases, simply use `--self-update` without `--edge`: the next release replaces the development version.
+It installs the script of the newest commit on `main` – **not a release**: it may still change before the release, and it is what the author runs on his own server first. It is only installed when GitHub's tests of that commit (syntax, shellcheck, the bats tests with mawk and gawk) passed, and only within your major version (1.x stays 1.x). Everything else works as above: the file is downloaded from that commit (not from the moving branch), checked, the commits since your copy are listed, you are asked, and your previous copy is kept for `--self-update --rollback`. To go back to releases, simply use `--self-update` without `--edge`: the next release replaces the development version. Right after a release `main` can be the release itself – `--edge` then says so.
 
 **Up to version 1.11.x**, or if you prefer it, download the script again – your settings and the state are kept as well:
 

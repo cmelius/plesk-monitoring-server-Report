@@ -398,6 +398,21 @@ edge_setup() {
   [ "$(leftovers)" -eq 0 ]
 }
 
+@test "--edge: main is the latest release (same file) – said so, no warning" {
+  edge_setup
+  eval "$(declare -f su_fetch | sed '1s/su_fetch/edge_fetch/')"
+  su_fetch() { case $1 in */v1.12.1/plesk-server-report.sh) cp "$REL" "$2" ;; *) edge_fetch "$@" ;; esac; }
+  REL="$NEW"
+  SU_YES=0 run self_update_1x <<<"n"
+  [[ $output == *"main is the release 1.12.1 (commit 4444444, installed: 1.12.0) – tests passed"* ]]
+  [[ $output != *"NOT A RELEASE"* && $output != *"development version"* ]]
+  # the same version number, but main is ahead of the release: the warning stays
+  REL="$BATS_TEST_TMPDIR/rel.sh"; { cat "$NEW"; echo "# released"; } >"$REL"
+  run self_update_1x
+  [[ $output == *"NOT A RELEASE"* && $output == *"installed the development version 1.12.1"* ]]
+  [ "$(leftovers)" -eq 0 ]
+}
+
 @test "--edge: failed or running tests – nothing is installed" {
   edge_setup
   CHECKS=failure run self_update_1x
