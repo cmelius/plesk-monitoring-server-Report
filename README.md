@@ -439,6 +439,7 @@ Top processes:
     4.2 %  mysql        mariadbd
     4.3 %  shopexample  php-fpm  (shop.example.com)
     1.3 %  root         fail2ban-server
+    0.7 %  root         python3 /usr/local/bin/example.py
 
 RAM: 11240 of 16000 MB available (70 %) | swap used: 0/2047 MB
 

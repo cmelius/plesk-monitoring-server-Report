@@ -457,6 +457,30 @@ pid_owner() {
   return 0
 }
 
+# script_of PID COMMAND – which script an interpreter (python3, perl, php, a shell, …) runs: its path, or
+# "-m module"; nothing for other programs. Only this one word: the other arguments and inline code
+# (-c, -e, -r) may contain passwords. The process chooses its own arguments, so only a plain path counts.
+script_of() {
+  local a i skip=0 args=() lang=$2
+  [[ $lang =~ ^(python|perl|php|ruby|node|bash|dash|sh)[0-9.]*$ ]] || return 0
+  lang=${BASH_REMATCH[1]}
+  mapfile -d '' -n 20 args < <(T "$CMD_TIMEOUT" head -c 4096 "$PROC_DIR/$1/cmdline" 2>/dev/null)
+  for (( i = 1; i < ${#args[@]}; i++ )); do
+    a=${args[i]}
+    (( skip )) && { skip=0; continue; }
+    case $lang:$a in
+      python:-m) [[ ${args[i+1]:-} =~ ^[A-Za-z0-9_.]{1,80}$ ]] && printf '%s' "-m ${args[i+1]}"; return 0 ;;
+      python:-[WX]|php:-[cdz]|perl:-I|ruby:-[Ir]|node:-r|*sh:-[oO]) skip=1; continue ;;   # the next word belongs to the option
+      python:-[!-]*c*|python:-c*|*sh:-[!-]*c*|*sh:-c*|perl:-*[eE]*|ruby:-*e*|node:-[ep]*|node:--eval*|node:--print*|php:-[rBRE]*) return 0 ;;   # inline code
+      *:-*) continue ;;
+    esac
+    [[ $a == */* || $a =~ \.(py|pl|php|rb|js|sh)$ ]] && [[ $a =~ ^[A-Za-z0-9._/+-]+$ ]] || return 0
+    (( ${#a} > 80 )) && a="…${a: -79}"
+    printf '%s' "$a"; return 0
+  done
+  return 0
+}
+
 # rotated_file FILE INODE – the rotated copy of FILE that still has INODE (renaming keeps the inode):
 # FILE.1 (Debian logrotate), FILE.processed (Plesk's mail log, any distribution), FILE-20261106 (dateext, RHEL)
 rotated_file() {
@@ -1435,7 +1459,7 @@ check_webmail() {   # Roundcube: mails sent per mailbox with real client IP, fai
 }
 
 check_system() {   # load, CPU per system user, top processes, RAM, filesystems
-  local CORES L1 L5 L15 LIMIT pct user pid cmd who MEM MT MA MP SWAP mnt p ip
+  local CORES L1 L5 L15 LIMIT pct user pid cmd who scr MEM MT MA MP SWAP mnt p ip
   section "LOAD, CPU, RAM, FILESYSTEMS"
   CORES=$(nproc)
   read -r L1 L5 L15 _ </proc/loadavg
@@ -1458,8 +1482,9 @@ check_system() {   # load, CPU per system user, top processes, RAM, filesystems
   done <"$TMP.u"
   out ""; out "Top processes:"
   while IFS=$'\t' read -r pct user cmd pid; do
+    scr=$(script_of "$pid" "$cmd")
     pid_owner "$pid" "$user"
-    printf '  %5s %%  %-12s %s%s\n' "$pct" "$PO_NAME" "$cmd" "${PO_SITE:+  ($PO_SITE)}" >>"$BODY"
+    printf '  %5s %%  %-12s %s%s\n' "$pct" "$PO_NAME" "$cmd${scr:+ $scr}" "${PO_SITE:+  ($PO_SITE)}" >>"$BODY"
   done < <(awk '/PID +USER/{p=1; next} p {printf "%s\t%s\t%s\t%s\n", $9, $2, $12, $1}' "$TMP" | head -8)
 
   MEM=$(free -m | awk '/^Mem:/{printf "%d %d %d", $2, $7, ($7*100)/$2}')
