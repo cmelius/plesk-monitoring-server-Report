@@ -113,3 +113,48 @@ domain() {
   [[ $output == *"note: some blocklists refused queries from this resolver:  dbl.example"* ]]
   grep -q "domain y2.example is listed on dbl.example" "$DALERTS"
 }
+
+# a domain as Plesk creates it: MX here, no mailbox; SPF and DMARC forbid all mail, no DKIM record
+unused() {
+  domain "$1"; rm -rf "${MAILNAMES_DIR:?}/$1/info"
+  sed -i "/^default._domainkey.$1 /d; s/^$1 TXT .*/$1 TXT \"v=spf1 -all\"/; s/^_dmarc.$1 TXT .*/_dmarc.$1 TXT \"v=DMARC1; p=reject\"/" "$DNSDB"
+}
+
+@test "MX here, but no mail address: info only, no alert" {
+  unused u1.example; mkdir -p "$MAILNAMES_DIR/u1.example/@attachments"
+  run mailauth_scan
+  [[ $output == *"u1.example"*"SPF fail"*"DMARC p=reject"*"no mail addresses – info only"* ]]
+  [[ $output == *"0 domain(s) OK, 0 with findings, 1 without mail service or addresses (info only)"* ]]
+  [ ! -s "$DALERTS" ]
+}
+
+@test "no mailbox directory, but an address in Plesk (forwarding): alert as before" {
+  unused u1.example; unused u2.example
+  plesk() { case $* in *"FROM mail m"*) echo u2.example ;; esac; }
+  run mailauth_scan
+  [[ $(cat "$DALERTS") == *"u2.example – neither SPF nor DKIM passes"* ]]
+  [[ $(cat "$DALERTS") != *u1.example* ]]
+}
+
+@test "Plesk's database gives no answer, or the mailbox directory is unknown: alert as before" {
+  unused u1.example
+  plesk() { return 1; }
+  run mailauth_scan
+  [[ $(cat "$DALERTS") == *"u1.example – neither SPF nor DKIM passes"* ]]
+  unset -f plesk; : >"$DALERTS"; MAILNAMES_DIR=/nonexistent
+  run mailauth_scan
+  [[ $(cat "$DALERTS") == *"u1.example – neither SPF nor DKIM passes"* ]]
+}
+
+@test "alias with mail switched on has no address of its own: alert as before" {
+  unused u1.example
+  plesk() { case $* in *domain_aliases*) printf 'u1.example\ttrue\tmain.example\n' ;; *) echo main.example ;; esac; }
+  run mailauth_scan
+  [[ $(cat "$DALERTS") == *"u1.example – neither SPF nor DKIM passes"* ]]
+}
+
+@test "no mail address, but SPF ends in +all: still an alert, anyone may forge mail" {
+  unused u1.example; sed -i 's/^u1.example TXT .*/u1.example TXT "v=spf1 +all"/' "$DNSDB"
+  run mailauth_scan
+  [[ $(cat "$DALERTS") == *"u1.example – SPF ends in +all"* ]]
+}

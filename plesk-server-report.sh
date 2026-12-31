@@ -3269,6 +3269,22 @@ load_aliases() {
   done < <(T "$CMD_TIMEOUT" plesk db -Ne "SELECT a.name, a.mail, d.name FROM domain_aliases a JOIN domains d ON d.id = a.dom_id" 2>/dev/null)
   return 0
 }
+# domains with at least one mail address in Plesk (mailbox, forwarding or autoresponder), one per line.
+# MAIL_ADDR_KNOWN=0: the database gave no answer – then no domain is taken for one without addresses
+MAIL_ADDR_DOMS=""; MAIL_ADDR_KNOWN=1
+load_mail_addr_domains() {
+  MAIL_ADDR_DOMS=""; MAIL_ADDR_KNOWN=1
+  command -v plesk >/dev/null || return 0   # without Plesk only the mailbox directories count
+  MAIL_ADDR_DOMS=$(T "$CMD_TIMEOUT" plesk db -Ne "SELECT DISTINCT LOWER(d.name) FROM mail m JOIN domains d ON d.id = m.dom_id" 2>/dev/null) ||
+    MAIL_ADDR_KNOWN=0
+  return 0
+}
+# no_mail_addr DOMAIN MAILBOXES – true if the domain certainly has no mail address on this server
+# (an alias has none of its own: the mailboxes of its main domain send with it)
+no_mail_addr() {
+  (( $2 == 0 && MAIL_ADDR_KNOWN )) && [[ -n $MAILNAMES_DIR && -d $MAILNAMES_DIR && -z ${ALIAS_OF[$1]:-} ]] &&
+    ! grep -qxF -- "${1,,}" <<<"$MAIL_ADDR_DOMS"
+}
 # par_map FUNC ITEM… – FUNC ITEM for every item, PAR_JOBS at a time (the DNS checks of many
 # domains wait for name servers, not for the CPU). Output, daily alerts and JSON lines come out in
 # the order of the items, as if they had run one after the other.
@@ -3294,7 +3310,7 @@ par_map() {
 
 # mailauth_one DOMAIN – one line "RESULT<TAB>text" (ok, bad, nomail, unknown – or nothing: no mail)
 mailauth_one() {
-  local d=$1 spf spf_ok dkim dmarc mxinfo mxhere ns line key dnskey m nmb probs mailoff note unk=""
+  local d=$1 spf spf_ok dkim dmarc mxinfo mxhere ns line key dnskey m nmb probs mailoff noaddr=0 note unk=""
   {
     nmb=$(T "$CMD_TIMEOUT" find "$MAILNAMES_DIR/$d" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -vc '/@')
     # MX: is mail for this domain hosted here?
@@ -3332,13 +3348,15 @@ mailauth_one() {
     mailoff=0; note=""
     if [[ -n ${ALIAS_OF[$d]:-} && ${ALIAS_MAIL[$d]} == false ]]; then
       mailoff=1; note=" | alias of ${ALIAS_OF[$d]}, mail off – info only"
+    elif no_mail_addr "$d" "$nmb"; then   # MX here (Plesk's default), but nobody has a mailbox to send from
+      noaddr=1; note=" | no mail addresses – info only"
     fi
     probs=""
     (( spf_ok )) || [[ $spf == "+all" || $spf == "?" ]] || probs+=" SPF:${spf}"
     if [[ $spf == "+all" ]] && (( mxhere || mailoff )); then   # +all lets anyone forge mail, sending or not
       dalert "Mail auth: $d – SPF ends in +all: anyone may send mail as this domain (DNS at ${ns:-?})"
     fi
-    if [[ $spf == permerror* ]] && (( mxhere && ! mailoff )); then
+    if [[ $spf == permerror* ]] && (( mxhere && ! mailoff && ! noaddr )); then
       dalert "Mail auth: $d – SPF record is invalid (${spf#permerror:}) – receivers treat it as a hard error (DNS at ${ns:-?})"
     fi
     [[ $dkim == MISSING || $dkim == MISMATCH ]] && probs+=" DKIM:${dkim,,}"
@@ -3351,7 +3369,7 @@ mailauth_one() {
     line=$(printf '  %-28s SPF %-9s | DKIM %-8s | DMARC %-12s | MX %s | DNS %s%s' "$d" \
       "$spf" "$dkim" "${dmarc:-missing}" "$( ((mxhere)) && echo here || echo "${mxinfo:-none}")" "${ns:-?}" "$note")
     [[ -n $unk ]] && line+=" | no DNS answer for${unk} – not rated"
-    if (( mailoff )); then
+    if (( mailoff || (noaddr && mxhere) )); then
       printf 'nomail\t%s\n' "$( [[ -n $probs ]] || (( MAILAUTH_SHOW_ALL )) && echo "$line")"
     elif [[ -n $probs ]]; then
       printf 'bad\t%s\n' "$line"
@@ -3370,7 +3388,7 @@ mailauth_one() {
 }
 mailauth_scan() {
   local d doms=() ok=0 bad=0 nomail=0 unk=0 r line
-  load_aliases
+  load_aliases; load_mail_addr_domains
   [[ -n $MAILNAMES_DIR && -d $MAILNAMES_DIR ]] ||
     note "mailauth: mailbox directory MAILNAMES_DIR=\"$MAILNAMES_DIR\" not found – mailbox counts are 0"
   for d in $( { ls "$MAILNAMES_DIR" 2>/dev/null; ls "$DKIM_KEY_DIR" 2>/dev/null; } | sort -u); do
@@ -3383,7 +3401,7 @@ mailauth_scan() {
     [[ -n $line ]] && echo "$line"
   done < <(par_map mailauth_one "${doms[@]}")
   (( unk )) && echo "  $unk domain(s) not rated: the name server gave no answer (timeout or SERVFAIL, after a retry) – checked again in the next daily run"
-  echo "  $ok domain(s) OK, $bad with findings$( ((nomail)) && echo ", $nomail alias(es) without mail service (info only)"). Alert only if SPF and DKIM both fail and the MX points here;"
+  echo "  $ok domain(s) OK, $bad with findings$( ((nomail)) && echo ", $nomail without mail service or addresses (info only)"). Alert only if SPF and DKIM both fail and the MX points here;"
   echo "  a single missing/outdated record (SPF, DKIM or DMARC) is a recommendation (DMARC passes if SPF or DKIM passes)."
   echo "  DNS queried via ${MAILAUTH_RESOLVER:-system resolver}"
 }
