@@ -90,3 +90,36 @@ setup() {
   run bash -c 'ls pwned* 2>/dev/null'
   [ -z "$output" ]
 }
+
+@test "hostile names in a certificate run nothing" {
+  local W='$(touch pwned)`touch pwned`;touch pwned;a[$(touch pwned)]'
+  cert_covers example.com "DNS:$W, DNS:*, DNS:'\"\\, DNS:/etc/*" || true
+  cert_covers "$W" "DNS:$W, DNS:example.com" || true
+  [ ! -e pwned ]
+}
+@test "hostile domain names in the mail address check run nothing" {
+  local W='$(touch pwned)`touch pwned`;touch pwned;a[$(touch pwned)]'
+  MAILNAMES_DIR=$PWD; MAIL_ADDR_KNOWN=1; MAIL_ADDR_DOMS="$W"
+  no_mail_addr "$W" 0 || true; no_mail_addr "-e x" 0 || true; no_mail_addr 'x[$(touch pwned)]' 0 || true
+  [ ! -e pwned ]
+}
+@test "hostile process names of listening ports run nothing, also during a shutdown" {
+  local W='$(touch pwned)`touch pwned`;touch pwned;a[$(touch pwned)]'
+  persist_keys(){ :; }; persist_access(){ :; }; persist_cron(){ :; }; persist_procs(){ echo 1 >"$TMPD/procs_readable"; }; persist_addrs(){ :; }
+  PERSISTENCE_IGNORE=""; UPTIME_FILE=$PWD/up; echo "99999.0 1" >up; systemctl(){ cat sys; }; echo running >sys
+  ss(){ cat ssout; }
+  printf 'State\nLISTEN 0 1 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))\nLISTEN 0 1 0.0.0.0:81 0.0.0.0:* users:(("%s",pid=1,fd=3))\n' "$W" >ssout
+  check_persistence
+  printf 'State\nLISTEN 0 1 0.0.0.0:22 0.0.0.0:* users:(("%s%%n%%s",pid=1,fd=3))\nLISTEN 0 1 0.0.0.0:x[$(touch,pwned)] 0.0.0.0:* users:(("%s",pid=1,fd=3))\n' "$W" "$W" >ssout
+  echo stopping >sys; check_persistence
+  grep -qF '$(touch pwned)' "$BODY"          # the value arrived – as text
+  echo running >sys; check_persistence
+  [ ! -e pwned ]
+}
+@test "hostile content in the state file and /proc values runs nothing" {
+  local W='$(touch pwned)`touch pwned`;touch pwned;a[$(touch pwned)]'
+  rebooted_since "$W" || true; unfinished_report "$W" >/dev/null
+  echo "$W 1" >up; UPTIME_FILE=$PWD/up; booting_or_stopping || true
+  printf 'btime %s\n' "$W" >st; STAT_FILE=$PWD/st; rebooted_since 5 || true
+  [ ! -e pwned ]
+}
