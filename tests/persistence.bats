@@ -51,7 +51,8 @@ psetup() {
       *) return 2 ;;
     esac
   }
-  PERSISTENCE_IGNORE=""
+  PERSISTENCE_IGNORE=""; UPTIME_FILE="$P/uptime"; echo "86400.12 1.00" >"$UPTIME_FILE"
+  systemctl() { [[ $1 == is-system-running ]] && cat "$P/sys" 2>/dev/null; }
 }
 key()    { if (( $# > 3 )); then printf '%s\t%s\t%s\t%s\n' "$@"; else printf '%s\t%s\t%s\n' "$@"; fi >>"$P/keys"; }
 acc()    { printf '%s\t%s\t%s\n' "$@" >>"$P/access"; }
@@ -278,4 +279,41 @@ base() {
   [[ $output != *"SHA256:aaaa"* ]]          # the keys of the first run: no 4th field there, unchanged
   run cat "$STATE_DIR/baseline/keys"
   [[ $output != *authorized_keys* ]]
+}
+
+@test "a run during the shutdown: known ports stay known, no alerts after the reboot" {
+  psetup; base
+  check_persistence; newrun
+  cp "$P/ss" "$P/ss.all"; sed -i '/:22 /d; /:443 /d' "$P/ss"; listen 0.0.0.0:53 named; echo stopping >"$P/sys"
+  check_persistence
+  run report
+  [[ $output == *"(2 known port(s) not open: the server is shutting down or has just started"* ]]
+  [[ $output != *closed* ]]
+  [[ $(alerts) == *"new listening TCP port 53 (named)"* ]]          # really new: reported at once
+  newrun; cp "$P/ss.all" "$P/ss"; listen 0.0.0.0:53 named; echo running >"$P/sys"
+  check_persistence
+  [ -z "$(alerts | grep .)" ]
+}
+
+@test "a run right after the start of the server: the same; later a closed port is closed" {
+  psetup; base
+  check_persistence; newrun
+  sed -i '/:443 /d' "$P/ss"; echo "42.50 10.00" >"$UPTIME_FILE"
+  check_persistence
+  [[ $(report) != *closed* ]]; grep -q '^443' "$STATE_DIR/baseline/ports"
+  newrun; echo "4000.00 10.00" >"$UPTIME_FILE"; echo starting >"$P/sys"    # a hanging job: "starting" for days
+  check_persistence
+  [[ $(report) == *"- listening port 443 (nginx) closed"* ]]
+  run grep '^443' "$STATE_DIR/baseline/ports"; [ "$status" -eq 1 ]
+}
+
+@test "rebooted_since and what became of the report" {
+  STAT_FILE="$BATS_TEST_TMPDIR/stat"; printf 'cpu 1 2\nbtime 2000\n' >"$STAT_FILE"; OUT_DIR=/x/out
+  rebooted_since 1999
+  run rebooted_since 2001; [ "$status" -ne 0 ]
+  run rebooted_since ""; [ "$status" -ne 0 ]
+  run rebooted_since 'a[$(touch '"$BATS_TEST_TMPDIR"'/pwned)]'; [ "$status" -ne 0 ]; [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
+  STAT_FILE=/nonexistent; run rebooted_since 1; [ "$status" -ne 0 ]
+  [[ $(unfinished_report upload) == *"was finished"*"/x/out"* ]]
+  [ "$(unfinished_report "daily: https")" = "that report is missing" ]
 }

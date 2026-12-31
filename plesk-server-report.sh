@@ -2088,6 +2088,16 @@ baseline_diff() {
   fi
   return $rc
 }
+# booting_or_stopping – true while the server shuts down or has just started: services are missing
+# then that belong there. "starting" of systemctl doesn't count: one hanging job keeps it for days.
+BOOT_SETTLE=600   # seconds after the start of the server
+UPTIME_FILE=/proc/uptime
+booting_or_stopping() {
+  local up=""
+  [[ -r $UPTIME_FILE ]] && IFS=' .' read -r up _ <"$UPTIME_FILE"
+  [[ $up =~ ^[0-9]+$ ]] && (( up < BOOT_SETTLE )) && return 0
+  command -v systemctl >/dev/null && [[ $(T "$CMD_TIMEOUT" systemctl is-system-running 2>/dev/null) == stopping ]]
+}
 persist_first_note() {   # persist_first_note FIRST – suffix of a summary line in the first run
   (( $1 )) || return 0
   if can_write_state; then echo " – first run, stored as baseline"
@@ -2234,7 +2244,7 @@ persist_procs() {
 }
 
 check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious processes, listening ports
-  local first w k v c n u what nto pid uid why exe user cmd ports key hit kf
+  local first w k v c n u what nto pid uid why exe user cmd ports partial key hit kf
   local -A gone=() before=() said=()
   section "ACCESS & PERSISTENCE (SSH keys, accounts, sudo, cron, autostart, processes, ports, addresses)"
   nto=$(timeouts_seen)
@@ -2394,9 +2404,15 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
         first=0
         while IFS=$'\t' read -r k v; do [[ -n $k ]] && oldp[$k]=${v:-?}; done <"$STATE_DIR/baseline/ports"
       fi
-      baseline_diff ports "$TMP.o" || true   # first run: decided above, by the stored file
       ports=$(sort -t$'\t' -k1,1n "$TMP.o" | awk -F'\t' '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }')
       out "Listening TCP ports (not loopback): ${ports:-none}$(persist_first_note "$first")"
+      # during a reboot the known ports stay known: otherwise every service would be "new" afterwards
+      cp "$TMP.o" "$TMP.ob"; partial=0
+      if (( ! first )) && booting_or_stopping; then
+        partial=1
+        for k in "${!oldp[@]}"; do cut -f1 "$TMP.o" | grep -qxF -- "$k" || printf '%s\t%s\n' "$k" "${oldp[$k]}" >>"$TMP.ob"; done
+      fi
+      baseline_diff ports "$TMP.ob" || true   # first run: decided above, by the stored file
       while IFS=$'\t' read -r k v; do
         if (( ! first )) && [[ -z ${oldp[$k]+x} ]]; then
           if [[ $k == 8447 && $v == autoinstaller ]]; then
@@ -2406,7 +2422,11 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
         fi
         unset 'oldp[$k]'
       done <"$TMP.o"
-      for k in "${!oldp[@]}"; do persist_finding - "listening port $k (${oldp[$k]}) closed"; done
+      if (( partial && ${#oldp[@]} )); then
+        out "  (${#oldp[@]} known port(s) not open: the server is shutting down or has just started – compared again in the next run)"
+      else
+        for k in "${!oldp[@]}"; do persist_finding - "listening port $k (${oldp[$k]}) closed"; done
+      fi
     fi
   fi
 
@@ -5281,7 +5301,7 @@ is always reported). Processes are not stored – they are checked live in every
 | `baseline/access` | `kind name details` | accounts with a login shell or UID 0, members of the groups `sudo`, `wheel` and `admin`, the sudoers files with a checksum, and – only if the file exists, which it normally doesn't – what `/etc/ld.so.preload` loads. New or changed entries raise an alert. |
 | `baseline/cron` | `line where cron-line` or `file path checksum` | the cron jobs of all accounts and of the system (passwords in them masked), and checksums of the autostart files (`/etc/cron.hourly` … `monthly`, `rc.local`, systemd units in `/etc/systemd/system`). New entries are listed; suspicious ones and new entries of root or the system raise an alert. |
 | `baseline/addrs` | `address interface` | the server's global IPv4 and IPv6 addresses. A new public address raises "Network: new public address …" – e.g. IPv6 switched on by the hosting provider; private addresses are listed without alert. |
-| `baseline/ports` | `port process` | TCP ports listening on an address other than loopback. A new port number raises "Ports: new listening TCP port …" – except 8447 of the Plesk installer (`autoinstaller`), which listens only while it is used; the process name is information only otherwise (processes sharing a socket take turns, e.g. Postfix `master` and `smtpd`). |
+| `baseline/ports` | `port process` | TCP ports listening on an address other than loopback. A new port number raises "Ports: new listening TCP port …" – except 8447 of the Plesk installer (`autoinstaller`), which listens only while it is used; the process name is information only otherwise (processes sharing a socket take turns, e.g. Postfix `master` and `smtpd`). While the server shuts down, and in the first ten minutes after its start, missing ports stay in the list. |
 
 ## Pseudonyms (only with `MASK_MAILBOXES=1`)
 
@@ -5330,7 +5350,7 @@ is always reported). Processes are not stored – they are checked live in every
 | `json_alerts_seen` | only with `JSON_REPORT=1`: `key last-seen` of every alert of the last 24 hours (key as in the JSON report). An alert whose key is not in it is `"new": true` in the JSON report. |
 | `geoip/` | the DB-IP Lite databases for country and network operator (`GEOIP_DIR`), refreshed monthly. |
 | `lock` | lock file, so that only one run at a time is active (it is never deleted). |
-| `running` | exists only while a run is active: `PID start now step exit-code`. If it is still there at the next run, that run did not finish, and the report says so (alert "Script: …"). |
+| `running` | exists only while a run is active: `PID start now step exit-code`. If it is still there at the next run, that run did not finish, and the report says so (alert "Script: …"; after a reboot a line without an alert). |
 | `upload_failed` | time of the first failed upload, and rclone's last error message | while the upload to `REMOTE` fails, every report raises an alert (local report, mail). Deleted by the next successful upload. |
 | `tmp.*` | temporary files of the current run, removed at its end. |
 | `plesk-server-report.sh.old` | only after an update by version 1.15 or older: the previous version of the script. The next `--self-update` moves it to the backup folder next to the script, where the previous versions are kept from 1.16.0 on – this folder may be deleted without losing them. |
@@ -5917,6 +5937,18 @@ on_exit() {
   [[ -n ${TMPD:-} ]] && rm -rf "$TMPD"
 }
 
+# rebooted_since TIME – true if the server was started after TIME (seconds since 1970)
+STAT_FILE=/proc/stat; UNFINISHED=""
+rebooted_since() {
+  local b=""
+  [[ -r $STAT_FILE ]] && b=$(awk '$1 == "btime" { print $2; exit }' "$STAT_FILE")
+  [[ $1 =~ ^[0-9]{1,12}$ && $b =~ ^[0-9]{1,12}$ ]] && (( 10#$1 < 10#$b ))
+}
+# unfinished_report STEP – what became of the report of a run that ended during STEP
+unfinished_report() {
+  if [[ $1 == upload ]]; then echo "the report was finished, but may not have been uploaded completely (local copy: $OUT_DIR)"
+  else echo "that report is missing"; fi
+}
 init() {
   local opid="" ostart="" onow="" ostep="" orc="" why
   load_conf
@@ -5959,7 +5991,11 @@ init() {
           130) why="interrupted with Ctrl-C" ;;
           *) why="exit code $orc" ;;
         esac
-        alert "Script: the run of ${onow:-?} did not finish ($why) during: ${ostep:-?} – that report is missing; see the system log (journalctl -t plesk-server-report)"
+        if rebooted_since "$ostart"; then   # no fault of the script: a line in the report, no alert
+          UNFINISHED="the run of ${onow:-?} was ended by a reboot of the server during: ${ostep:-?} – $(unfinished_report "$ostep")"
+        else
+          alert "Script: the run of ${onow:-?} did not finish ($why) during: ${ostep:-?} – $(unfinished_report "$ostep"); see the system log (journalctl -t plesk-server-report)"
+        fi
       fi
       step "start"
     fi
@@ -5983,6 +6019,7 @@ init() {
   # temporary files on disk under STATE_DIR (on Debian 13 /tmp is in RAM)
   TMPD=$(mktemp -d "$STATE_DIR/tmp.XXXXXX")
   BODY=$TMPD/body; TMP=$TMPD/tmp; : >"$BODY"
+  [[ -n $UNFINISHED ]] && note "$UNFINISHED"
   if (( ONLY_MODE )); then REPORT=$TMPD/report.txt
   else REPORT="$OUT_DIR/report-$(date '+%Y%m%d-%H%M').txt"; fi
   PUBIP6=""

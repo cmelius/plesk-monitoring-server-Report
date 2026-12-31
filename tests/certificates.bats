@@ -19,13 +19,13 @@ setup() {
 @test "names: the domain itself or a wildcard, not a part of another name" {
   cert_covers example.com 'DNS:www.example.com, DNS:Example.com'
   cert_covers shop.example.com 'DNS:*.example.com, DNS:example.com'
-  ! cert_covers example.com 'DNS:webmail.example.com'
-  ! cert_covers example.com 'DNS:example.com.example.net, DNS:my-example.com'
-  ! cert_covers example.com 'DNS:*.example.com'
-  ! cert_covers example.com 'DNS:*.company.example'
-  ! cert_covers a.shop.example.com 'DNS:*.example.com'
-  ! cert_covers example.com ''
-  cd "$BATS_TEST_TMPDIR"; ! cert_covers example.com 'DNS:$(touch pwned), DNS:x[$(touch pwned)]'; [ ! -e pwned ]
+  run cert_covers example.com 'DNS:webmail.example.com'; [ "$status" -ne 0 ]
+  run cert_covers example.com 'DNS:example.com.example.net, DNS:my-example.com'; [ "$status" -ne 0 ]
+  run cert_covers example.com 'DNS:*.example.com'; [ "$status" -ne 0 ]
+  run cert_covers example.com 'DNS:*.company.example'; [ "$status" -ne 0 ]
+  run cert_covers a.shop.example.com 'DNS:*.example.com'; [ "$status" -ne 0 ]
+  run cert_covers example.com ''; [ "$status" -ne 0 ]
+  cd "$BATS_TEST_TMPDIR"; run cert_covers example.com 'DNS:$(touch pwned), DNS:x[$(touch pwned)]'; [ "$status" -ne 0 ]; [ ! -e pwned ]
 }
 
 @test "website moved away, certificate only for webmail: no matching certificate, not counted for HTTPS" {
