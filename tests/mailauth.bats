@@ -158,3 +158,14 @@ unused() {
   run mailauth_scan
   [[ $(cat "$DALERTS") == *"u1.example – SPF ends in +all"* ]]
 }
+
+@test "alias of a main domain without mail addresses: info only, no alert" {
+  unused u1.example
+  plesk() { case $* in *domain_aliases*) printf 'u1.example\ttrue\tmain.example\n' ;; *) echo other.example ;; esac; }
+  run mailauth_scan
+  [[ $output == *"u1.example"*"no mail addresses – info only"* ]]
+  [ ! -s "$DALERTS" ]
+  mkdir -p "$MAILNAMES_DIR/main.example/info"       # the main domain has a mailbox: its users may send as the alias
+  run mailauth_scan
+  [[ $(cat "$DALERTS") == *"u1.example – neither SPF nor DKIM passes"* ]]
+}

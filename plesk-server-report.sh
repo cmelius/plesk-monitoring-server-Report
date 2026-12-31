@@ -2880,6 +2880,38 @@ cert_covers() {
   done
   return 1
 }
+# web_aliases – domain aliases with web service that are switched on: "alias TAB main domain"
+web_aliases() {
+  command -v plesk >/dev/null || return 0
+  T "$CMD_TIMEOUT" plesk db -Ne "SELECT a.name, d.name FROM domain_aliases a JOIN domains d ON d.id = a.dom_id WHERE a.web = 'true' AND a.status = 0 ORDER BY a.name" 2>/dev/null
+}
+# alias_cert_one "ALIAS TAB MAIN" – for an alias that points to this server: "ok", "none" (no answer
+# on https) or "bad" (certificate for other names only) TAB alias TAB main domain; nothing otherwise
+alias_cert_one() {
+  local a=${1%%$'\t'*} p=${1#*$'\t'} c
+  [[ $a =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0   # only a plain host name goes to dig and openssl
+  DIGQ A "$a" | grep -qxF -- "${PUBIP:-none}" || return 0
+  c=$(echo | timeout 6 openssl s_client -connect "$PUBIP:443" -servername "$a" 2>/dev/null | openssl x509 -noout -enddate -issuer -ext subjectAltName 2>/dev/null)
+  if [[ -z $c ]]; then printf 'none\t%s\t%s\n' "$a" "$p"
+  elif cert_covers "$a" "$c"; then printf 'ok\t%s\t%s\n' "$a" "$p"
+  else printf 'bad\t%s\t%s\n' "$a" "$p"; fi
+}
+alias_certs() {   # does the certificate cover the domain aliases too? (a recommendation, no alert)
+  local r a p n=0 bad="" none="" al=()
+  mapfile -t al < <(web_aliases)
+  (( ${#al[@]} )) && [[ -n ${PUBIP:-} ]] || return 0
+  while IFS=$'\t' read -r r a p; do
+    n=$((n + 1))
+    case $r in bad) bad+="${bad:+, }$a (alias of $p)" ;; none) none+="${none:+, }$a (alias of $p)" ;; esac
+  done < <(par_map alias_cert_one "${al[@]}")
+  if [[ -n $bad ]]; then
+    echo "  alias not in the certificate – visitors get a browser warning on https: $bad"
+    echo "    Recommendation: reissue the certificate of the main domain in Plesk and select the alias there"
+  fi
+  [[ -n $none ]] && echo "  alias without an answer on https: $none"
+  (( n )) && [[ -z $bad && -z $none ]] && echo "  $n domain alias(es) pointing here, all covered by a certificate"
+  return 0
+}
 check_certificates() {   # expiry of all site certificates and the panel certificate
   local now d c end days soon=0 nossl=""
   echo ""; echo "TLS certificates:"
@@ -2897,6 +2929,7 @@ check_certificates() {   # expiry of all site certificates and the panel certifi
   done
   (( soon == 0 )) && echo "  all valid certificates are good for at least $WARN_CERT_DAYS more days"
   [[ -n $nossl ]] && echo "  no matching certificate (e.g. no SSL, mail-only, redirect):$nossl"
+  alias_certs
 }
 
 # https_head URL DOMAIN – response headers of one request to this server (no redirects followed)
@@ -3300,10 +3333,14 @@ load_mail_addr_domains() {
   return 0
 }
 # no_mail_addr DOMAIN MAILBOXES – true if the domain certainly has no mail address on this server
-# (an alias has none of its own: the mailboxes of its main domain send with it)
+# (an alias has none of its own: the mailboxes of its main domain send with it, so that one counts)
 no_mail_addr() {
-  (( $2 == 0 && MAIL_ADDR_KNOWN )) && [[ -n $MAILNAMES_DIR && -d $MAILNAMES_DIR && -z ${ALIAS_OF[$1]:-} ]] &&
-    ! grep -qxF -- "${1,,}" <<<"$MAIL_ADDR_DOMS"
+  local m=${ALIAS_OF[$1]:-}
+  (( $2 == 0 && MAIL_ADDR_KNOWN )) && [[ -n $MAILNAMES_DIR && -d $MAILNAMES_DIR ]] || return 1
+  grep -qxF -- "${1,,}" <<<"$MAIL_ADDR_DOMS" && return 1
+  [[ -z $m ]] && return 0
+  grep -qxF -- "${m,,}" <<<"$MAIL_ADDR_DOMS" && return 1
+  ! T "$CMD_TIMEOUT" find "$MAILNAMES_DIR/$m" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -qv '/@'
 }
 # par_map FUNC ITEM… – FUNC ITEM for every item, PAR_JOBS at a time (the DNS checks of many
 # domains wait for name servers, not for the CPU). Output, daily alerts and JSON lines come out in

@@ -41,3 +41,41 @@ setup() {
   run check_https
   [[ $output == *"1 domain(s) with a certificate point elsewhere and were skipped"* ]]
 }
+
+# aliases: DIGQ says where they point, openssl which names the certificate has
+aliases() {
+  plesk() { case $* in *"FROM domain_aliases a"*"a.web = 'true' AND a.status = 0"*) cat "$BATS_TEST_TMPDIR/aliases" ;; esac; }
+  DIGQ() { [[ $2 == away.example ]] && echo 198.51.100.7 || echo "$PUBIP"; }
+  timeout() { shift; "$@"; }
+  openssl() { if [[ $1 == s_client ]]; then echo "$5"; else local n; read -r n; case $n in
+    good.example) info 'DNS:site.example, DNS:good.example' ;; silent.example) : ;; *) info 'DNS:site.example' ;; esac; fi; }
+}
+
+@test "aliases: missing in the certificate, no answer; one pointing elsewhere is left out" {
+  aliases; printf '%s\tsite.example\n' good.example bad.example silent.example away.example >"$BATS_TEST_TMPDIR/aliases"
+  run check_certificates
+  [[ $output == *"visitors get a browser warning on https: bad.example (alias of site.example)"$'\n'* ]]
+  [[ $output == *"alias without an answer on https: silent.example (alias of site.example)"* ]]
+  [[ $output != *away.example* && $output != *good.example* ]]
+  [ ! -s "$DALERTS" ]
+}
+
+@test "aliases: all covered; no alias, or no Plesk: no line" {
+  aliases; printf 'good.example\tsite.example\n' >"$BATS_TEST_TMPDIR/aliases"
+  run check_certificates
+  [[ $output == *"1 domain alias(es) pointing here, all covered by a certificate"* ]]
+  : >"$BATS_TEST_TMPDIR/aliases"
+  run check_certificates
+  [[ $output != *alias* ]]
+  unset -f plesk
+  run check_certificates
+  [[ $output != *alias* ]]
+}
+
+@test "aliases: hostile names reach neither dig nor openssl and run nothing" {
+  aliases; cd "$BATS_TEST_TMPDIR"
+  DIGQ() { echo "$2" >>asked; echo "$PUBIP"; }
+  printf '%s\tsite.example\n' '@198.51.100.9' '-f/etc/passwd' '+short' '$(touch pwned)' 'a[$(touch pwned)]' '*' >aliases
+  run check_certificates
+  [ ! -e asked ]; [ ! -e pwned ]
+}
