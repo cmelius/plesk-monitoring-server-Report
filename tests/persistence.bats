@@ -317,3 +317,70 @@ base() {
   [[ $(unfinished_report upload) == *"was finished"*"/x/out"* ]]
   [ "$(unfinished_report "daily: https")" = "that report is missing" ]
 }
+
+# --- "poses as a kernel thread": a program caught while starting, or a disguise?
+
+# fproc PID STATE STARTTIME [CMDLINE] – a process in a made-up /proc
+fproc() {
+  mkdir -p "$PROC_DIR/$1"
+  printf '%s (a) b) %s 1 1 1 0 -1 4 0 0 0 0 0 0 0 0 20 0 1 0 %s 1 1\n' "$1" "$2" "$3" >"$PROC_DIR/$1/stat"
+  printf '%s' "${4:-}" >"$PROC_DIR/$1/cmdline"; [[ -n ${4:-} ]] && printf '\0' >>"$PROC_DIR/$1/cmdline"; return 0
+}
+ksetup() { psetup; base; PROC_DIR="$BATS_TEST_TMPDIR/proc"; mkdir -p "$PROC_DIR"; sleep() { :; }
+  printf '4711\t33\tposes as a kernel thread %s\t/usr/bin/python3.13\n' "${1:-[python3]}" >"$P/procs"; }
+
+@test "kernel thread: a program caught while starting is no finding" {
+  ksetup; fproc 4711 S 500
+  sleep() { fproc 4711 S 500 "/usr/bin/python3"; }
+  check_persistence
+  [ -z "$(alerts | grep .)" ]; [[ $(report) == *"0 suspicious"* && $(report) != *4711* ]]
+}
+
+@test "kernel thread: still without a command line after the wait: alert" {
+  ksetup; fproc 4711 S 500
+  check_persistence
+  [[ $(alerts) == *"PID 4711 of www-data poses as a kernel thread [python3]: /usr/bin/python3.13"* ]]
+}
+
+@test "kernel thread: a real thread's name or brackets in the command line: alert at once, even if it has ended" {
+  sleep() { touch "$BATS_TEST_TMPDIR/slept"; }
+  ksetup '[kworker/0:1]'; sleep() { touch "$BATS_TEST_TMPDIR/slept"; }
+  check_persistence
+  [[ $(alerts) == *"poses as a kernel thread [kworker/0:1]"* ]]
+  newrun; ksetup '[python3]'; sleep() { touch "$BATS_TEST_TMPDIR/slept"; }; fproc 4711 S 500 '[python3]'
+  check_persistence
+  [[ $(alerts) == *"poses as a kernel thread [python3]"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/slept" ]
+}
+
+@test "kernel thread: ended meanwhile (also zombie, reused PID): a line; alert in the third run of a day" {
+  ksetup
+  check_persistence                                           # gone at the first look
+  [ -z "$(alerts | grep .)" ]; [[ $(report) == *"~ short-lived program of www-data: /usr/bin/python3.13 (PID 4711)"* ]]
+  newrun; fproc 4711 S 500; sleep() { fproc 4711 S 900; }     # the PID belongs to another process now
+  check_persistence
+  [ -z "$(alerts | grep .)" ]
+  newrun; fproc 4711 Z 500
+  check_persistence
+  [[ $(alerts) == *"/usr/bin/python3.13 of www-data ran only briefly and without a command line, in 3 runs within 24 hours"* ]]
+  # older than a day: forgotten
+  newrun; sed -i 's/^[0-9]*/1000/' "$STATE_DIR/short_procs"
+  check_persistence
+  [ -z "$(alerts | grep .)" ]; [ "$(wc -l <"$STATE_DIR/short_procs")" -eq 1 ]
+}
+
+@test "short-lived programs in /tmp, a web folder, deleted or in memory: alert at once as before" {
+  ksetup; printf '%s\t33\t%s\t%s\n' 1 "runs from /tmp" /tmp/x 2 "runs from a web folder" /var/www/x 3 "runs from memory only (memfd), no file on disk" /memfd:x 4 DELETED "/usr/bin/x (deleted)" >"$P/procs"
+  check_persistence
+  [ "$(alerts | grep -c 'crypto miner or backdoor')" -eq 4 ]
+  [ ! -e "$STATE_DIR/short_procs" ]
+}
+
+@test "kernel thread: hostile names, programs and state file run nothing" {
+  cd "$BATS_TEST_TMPDIR"; ksetup; local w='/x/$(touch pwned)`touch pwned`a[$(touch pwned)]'
+  printf '4711\t33\tposes as a kernel thread [$(touch pwned)]\t%s\n' "$w" >"$P/procs"
+  printf '%s\t33\t%s\n' 'a[$(touch pwned)]' "$w" 99999999999 "$w" >"$STATE_DIR/short_procs"
+  check_persistence; newrun; fproc 4711 S 'a[$(touch pwned)]' '$(touch pwned)'; check_persistence
+  newrun; printf '$(touch pwned)' >"$PROC_DIR/4711/stat"; check_persistence
+  [ ! -e pwned ]
+}

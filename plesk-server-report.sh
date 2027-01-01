@@ -2268,6 +2268,70 @@ persist_procs() {
     }'
 }
 
+# A program that is just starting or ending has an empty command line for a moment, and ps then shows
+# it as [name], like a kernel thread. So a [name] with an EMPTY command line is looked at again. A name
+# in brackets written into the command line, or the name of a real kernel thread, is no coincidence.
+KTHREAD_NAMES='^\[(kworker|kthreadd|ksoftirqd|kswapd|kcompactd|khugepaged|khungtaskd|kdevtmpfs|kauditd|kblockd|kintegrityd|kdmflush|ksmd|kstrp|kthrotld|jbd2|ext4|xfs|btrfs|rcu|migration|cpuhp|idle_inject|watchdog|irq/|scsi_|md[0-9]|nvme|mm_percpu|netns|writeback|oom_reaper|ata_|crypto|bioset|psimon|loop[0-9])'
+PROC_RECHECK_SECS=3      # wait before the second look
+PROC_SHORT_RUNS=3        # the same short-lived program in this many runs within 24 hours: alert
+# proc_state PID – "gone", "fake" (brackets in its command line), "named" (ordinary command line) or
+# "empty" TAB start time of the process (tells a reused PID from the same process)
+proc_state() {
+  local st cl=""
+  { st=$(<"$PROC_DIR/$1/stat"); } 2>/dev/null || { echo gone; return 0; }
+  st=${st##*) }   # the name before ")" may contain anything
+  read -r -a st <<<"$st"
+  [[ ${st[0]:-Z} == [ZXx] ]] && { echo gone; return 0; }
+  { IFS= read -r -d '' -n 200 cl <"$PROC_DIR/$1/cmdline"; } 2>/dev/null
+  case $cl in
+    "")   printf 'empty\t%s\n' "${st[19]:-?}" ;;
+    \[*)  echo fake ;;
+    *)    echo named ;;
+  esac
+}
+# kthread_check FILE – FILE has lines of persist_procs. Settles the "poses as a kernel thread" ones:
+# prints only those that are no coincidence, unchanged; writes those that were gone at the second look
+# to FILE.short. All other findings (program in /tmp, deleted, …) pass through at once.
+kthread_check() {
+  local pid uid why exe s wait=() i
+  : >"$1.short"
+  while IFS=$'\t' read -r pid uid why exe; do
+    if [[ $why != "poses as a kernel thread "* || ${why#poses as a kernel thread } =~ $KTHREAD_NAMES ]]; then
+      printf '%s\t%s\t%s\t%s\n' "$pid" "$uid" "$why" "$exe"; continue
+    fi
+    s=$(proc_state "$pid")
+    case $s in
+      named) ;;
+      fake)  printf '%s\t%s\t%s\t%s\n' "$pid" "$uid" "$why" "$exe" ;;
+      gone)  printf '%s\t%s\t%s\n' "$pid" "$uid" "$exe" >>"$1.short" ;;
+      *)     wait+=("$s"$'\t'"$pid"$'\t'"$uid"$'\t'"$exe"$'\t'"$why") ;;
+    esac
+  done <"$1"
+  (( ${#wait[@]} )) || return 0
+  sleep "$PROC_RECHECK_SECS"
+  for i in "${wait[@]}"; do
+    IFS=$'\t' read -r _ s pid uid exe why <<<"$i"
+    case $(proc_state "$pid") in
+      named) ;;
+      fake|empty$'\t'"$s") printf '%s\t%s\t%s\t%s\n' "$pid" "$uid" "$why" "$exe" ;;
+      *) printf '%s\t%s\t%s\n' "$pid" "$uid" "$exe" >>"$1.short" ;;
+    esac
+  done
+}
+# short_procs FILE.short – programs whose command line was never seen. Once is normal (a program caught
+# while starting); the same one in several runs of a day may be a hidden program started again and again.
+# State: short_procs (time, uid, program; 24 hours). Prints "runs TAB pid TAB uid TAB program"
+short_procs() {
+  local f="$STATE_DIR/short_procs" now
+  now=$(date +%s)
+  { [[ -f $f ]] && awk -F'\t' -v t="$((now - 86400))" 'NF == 3 && $1 ~ /^[0-9]+$/ && $1 + 0 >= t' "$f"
+    awk -F'\t' -v n="$now" '!s[$2 FS $3]++ { print n "\t" $2 "\t" $3 }' "$1"; } >"$1.new"
+  awk -F'\t' 'NR == FNR { c[$2 FS $3]++; next } !s[$2 FS $3]++ { print c[$2 FS $3] "\t" $1 "\t" $2 "\t" $3 }' "$1.new" "$1"
+  can_write_state || return 0
+  if [[ -s $1.new ]]; then cp "$1.new" "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f"; else rm -f "$f"; fi
+  return 0
+}
+
 check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious processes, listening ports
   local first w k v c n u what nto pid uid why exe user cmd ports partial key hit kf
   local -A gone=() before=() said=()
@@ -2393,7 +2457,8 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
   done <"$TMP.c.del"
 
   # --- processes (live state, no baseline: reported in every run while they run)
-  persist_procs >"$TMP.p"
+  persist_procs >"$TMP.pa"
+  kthread_check "$TMP.pa" >"$TMP.p"
   n=$(cat "$TMPD/procs_readable" 2>/dev/null || echo 0)
   if (( n == 0 )); then
     out "Processes: program paths not readable (/proc/<pid>/exe – container without that right?) – not checked"
@@ -2409,6 +2474,16 @@ check_persistence() {   # SSH keys, accounts, sudo, cron/autostart, suspicious p
       persist_finding '!' "process $pid of $user $why: $exe${cmd:+ – $cmd}" "Process: PID $pid of $user $why: $exe – crypto miner or backdoor? Check it" &&
         c=$((c + 1))
     done <"$TMP.p"
+    while IFS=$'\t' read -r k pid uid exe; do
+      user=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || true; user=${user:-uid $uid}
+      if (( ${k:-0} >= PROC_SHORT_RUNS )); then
+        persist_finding '!' "short-lived program of $user without a command line: $exe (PID $pid) – in $k runs within 24 hours" \
+          "Process: $exe of $user ran only briefly and without a command line, in $k runs within 24 hours – a hidden program started again and again? Check the cron jobs and services of $user" &&
+          c=$((c + 1))
+      else
+        persist_finding '~' "short-lived program of $user: $exe (PID $pid) – ended before its command line could be read, usually a program caught while starting; alert from $PROC_SHORT_RUNS runs within 24 hours on" || true
+      fi
+    done < <(short_procs "$TMP.pa.short")
     out "Processes: $n checked, $c suspicious (program in /tmp, /dev/shm or a web folder, deleted, memory only, fake kernel thread)"
   fi
 
@@ -5363,6 +5438,7 @@ is always reported). Processes are not stored – they are checked live in every
 | `baseline/access` | `kind name details` | accounts with a login shell or UID 0, members of the groups `sudo`, `wheel` and `admin`, the sudoers files with a checksum, and – only if the file exists, which it normally doesn't – what `/etc/ld.so.preload` loads. New or changed entries raise an alert. |
 | `baseline/cron` | `line where cron-line` or `file path checksum` | the cron jobs of all accounts and of the system (passwords in them masked), and checksums of the autostart files (`/etc/cron.hourly` … `monthly`, `rc.local`, systemd units in `/etc/systemd/system`). New entries are listed; suspicious ones and new entries of root or the system raise an alert. |
 | `baseline/addrs` | `address interface` | the server's global IPv4 and IPv6 addresses. A new public address raises "Network: new public address …" – e.g. IPv6 switched on by the hosting provider; private addresses are listed without alert. |
+| `short_procs` | `time uid program` | programs that ended before their command line could be read (they look like a kernel thread for a moment), for 24 hours. The same one in 3 runs raises an alert. |
 | `baseline/ports` | `port process` | TCP ports listening on an address other than loopback. A new port number raises "Ports: new listening TCP port …" – except 8447 of the Plesk installer (`autoinstaller`), which listens only while it is used; the process name is information only otherwise (processes sharing a socket take turns, e.g. Postfix `master` and `smtpd`). While the server shuts down, and in the first ten minutes after its start, missing ports stay in the list. |
 
 ## Pseudonyms (only with `MASK_MAILBOXES=1`)
